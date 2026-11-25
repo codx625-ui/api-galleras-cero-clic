@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MailKit" Version="4.18.2" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.11" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="8.0.31" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.11" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="8.0.11">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="8.0.11" />
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="6.6.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Migraciones\20261115_AgregarControlRelojYDictamen.sql" LogicalName="SilogisApi.Migraciones.AgregarControlRelojYDictamen.sql" />
+    <EmbeddedResource Include="Migraciones\OptimizarConcurrenciaYConsultas.sql" LogicalName="SilogisApi.Migraciones.OptimizarConcurrenciaYConsultas.sql" />
+    <EmbeddedResource Include="Migraciones\20261117_MejorarApuestasIdempotenciaYCaja.sql" LogicalName="SilogisApi.Migraciones.MejorarApuestasIdempotenciaYCaja.sql" />
+    <EmbeddedResource Include="Migraciones\20261120_AgregarSuspensionGalpones.sql" LogicalName="SilogisApi.Migraciones.AgregarSuspensionGalpones.sql" />
+    <EmbeddedResource Include="Migraciones\20261121_BlindarPantallaTvPublica.sql" LogicalName="SilogisApi.Migraciones.BlindarPantallaTvPublica.sql" />
+    <EmbeddedResource Include="Migraciones\20261121_AgregarPactosApuestasP2P.sql" LogicalName="SilogisApi.Migraciones.AgregarPactosApuestasP2P.sql" />
+    <EmbeddedResource Include="Migraciones\20261121_MejorarModuloTesoreriaInmutable.sql" LogicalName="SilogisApi.Migraciones.MejorarModuloTesoreriaInmutable.sql" />
+    <EmbeddedResource Include="Migraciones\20261121_VentanasApuestasYConexionRelacional.sql" LogicalName="SilogisApi.Migraciones.VentanasApuestasYConexionRelacional.sql" />
+    <EmbeddedResource Include="Migraciones\20261121_SepararDueniosYPersonalEvento.sql" LogicalName="SilogisApi.Migraciones.SepararDueniosYPersonalEvento.sql" />
+    <EmbeddedResource Include="Migraciones\20261123_AgregarPanelPropietarioPlataforma.sql" LogicalName="SilogisApi.Migraciones.AgregarPanelPropietarioPlataforma.sql" />
+    <EmbeddedResource Include="Migraciones\20261124_ConsolidarIntegridadRelacionalCompleta.sql" LogicalName="SilogisApi.Migraciones.ConsolidarIntegridadRelacionalCompleta.sql" />
+    <EmbeddedResource Include="Migraciones\20261125_CorregirAuditoriaIntegralProduccion.sql" LogicalName="SilogisApi.Migraciones.CorregirAuditoriaIntegralProduccion.sql" />
+    <EmbeddedResource Include="Migraciones\20261125_AgregarSesionUnicaYAccesoRapidoDispositivo.sql" LogicalName="SilogisApi.Migraciones.AgregarSesionUnicaYAccesoRapidoDispositivo.sql" />
+  </ItemGroup>
+
+</Project>

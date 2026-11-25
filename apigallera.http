@@ -1,0 +1,64 @@
+@apigallera_HostAddress = http://localhost:5269
+
+GET {{apigallera_HostAddress}}/api/propietarios
+Accept: application/json
+
+###
+
+GET {{apigallera_HostAddress}}/api/galleras
+Accept: application/json
+
+###
+
+GET {{apigallera_HostAddress}}/api/animales?propietarioId=1
+Accept: application/json
+
+###
+
+GET {{apigallera_HostAddress}}/api/animales/1/pedigri?generaciones=3
+Accept: application/json
+
+###
+
+GET {{apigallera_HostAddress}}/api/concursos-belleza
+Accept: application/json
+
+###
+
+GET {{apigallera_HostAddress}}/api/emparejamientos?concursoBellezaId=1
+Accept: application/json
+
+###
+
+POST {{apigallera_HostAddress}}/api/animales
+Content-Type: application/json
+
+{
+  "codigoRegistro": "GAL-0001",
+  "nombre": "Ejemplar 1",
+  "sexo": "Macho",
+  "raza": "Criolla",
+  "fechaNacimiento": "2025-01-15",
+  "pesoKg": 2.45,
+  "alturaCm": 42.5,
+  "longitudCm": 38,
+  "envergaduraCm": 55,
+  "colorPlumaje": "Rojo",
+  "propietarioId": 1,
+  "galleraId": 1
+}
+
+###
+
+POST {{apigallera_HostAddress}}/api/emparejamientos
+Content-Type: application/json
+
+{
+  "concursoBellezaId": 1,
+  "animalAId": 1,
+  "animalBId": 2,
+  "ronda": 1,
+  "puntuacionAnimalA": 92,
+  "puntuacionAnimalB": 88,
+  "ganadorId": 1
+}

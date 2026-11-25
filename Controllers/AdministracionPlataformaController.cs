@@ -1,0 +1,321 @@
+using System;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using SilogisApi.Atributos;
+using SilogisApi.Filtros;
+using SilogisApi.Models;
+using SilogisApi.Services;
+
+namespace SilogisApi.Controllers
+{
+    /// <summary>
+    /// Controlador exclusivo del Propietario de la Plataforma.
+    /// Gestiona únicamente el padrón global de personas registradas, sin acceder ni exponer
+    /// información operativa ni financiera de ninguna empresa o coliseo.
+    /// </summary>
+    [ApiController]
+    [Route("api/administracion-plataforma")]
+    [RolesPermitidos(RolUsuario.PropietarioPlataforma)]
+    public class AdministracionPlataformaController : ControllerBase
+    {
+        private readonly IAdministracionPlataformaServicio _plataformaServicio;
+
+        public AdministracionPlataformaController(
+            IAdministracionPlataformaServicio plataformaServicio)
+        {
+            _plataformaServicio = plataformaServicio;
+        }
+
+        [HttpGet("resumen")]
+        public async Task<ActionResult<ResumenPersonasPlataformaDto>> ObtenerResumen()
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Propietario de la Plataforma." });
+            }
+
+            var resumen = await _plataformaServicio.ObtenerResumenPersonasAsync();
+            return Ok(resumen);
+        }
+
+        [HttpGet("duenios")]
+        public async Task<ActionResult<ListadoDueniosPlataformaDto>> ObtenerDuenios(
+            [FromQuery] string? busqueda = null,
+            [FromQuery] string? estado = null)
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Propietario de la Plataforma." });
+            }
+
+            var listado = await _plataformaServicio.ObtenerDueniosConConteoAsync(busqueda, estado);
+            return Ok(listado);
+        }
+
+        [HttpGet("personas")]
+        public async Task<ActionResult<ListadoPersonasPlataformaPaginadoDto>> ObtenerPersonas(
+            [FromQuery] string? busqueda = null,
+            [FromQuery] string? categoria = null,
+            [FromQuery] string? estado = null,
+            [FromQuery] string? proveedor = null,
+            [FromQuery] int pagina = 1,
+            [FromQuery] int tamanoPagina = 20)
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Propietario de la Plataforma." });
+            }
+
+            var resultado = await _plataformaServicio.ObtenerPersonasPaginadasAsync(
+                busqueda,
+                categoria,
+                estado,
+                proveedor,
+                pagina,
+                tamanoPagina);
+
+            return Ok(resultado);
+        }
+
+        [HttpGet("personas/{id:int}")]
+        public async Task<ActionResult<PersonaRegistradaPlataformaDto>> ObtenerPersonaPorId(int id)
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Propietario de la Plataforma." });
+            }
+
+            var persona = await _plataformaServicio.ObtenerPersonaPorIdAsync(id);
+            if (persona is null)
+            {
+                return NotFound(new { mensaje = "La persona registrada no existe." });
+            }
+
+            return Ok(persona);
+        }
+
+        [HttpPut("personas/{id:int}")]
+        public async Task<ActionResult<PersonaRegistradaPlataformaDto>> ActualizarDatosPersona(
+            int id,
+            [FromBody] PeticionActualizarPersonaPlataformaDto peticion)
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Propietario de la Plataforma." });
+            }
+
+            try
+            {
+                var actualizada = await _plataformaServicio.ActualizarDatosPersonaAsync(
+                    propietario.Id,
+                    propietario.NombreUsuario,
+                    propietario.NombreCompleto,
+                    id,
+                    peticion);
+
+                if (actualizada is null)
+                {
+                    return NotFound(new { mensaje = "La persona registrada no existe." });
+                }
+
+                return Ok(actualizada);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { mensaje = ex.Message });
+            }
+        }
+
+        [HttpPut("personas/{id:int}/suspender")]
+        public async Task<ActionResult<PersonaRegistradaPlataformaDto>> SuspenderPersona(
+            int id,
+            [FromBody] PeticionSuspenderPersonaPlataformaDto peticion)
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Propietario de la Plataforma." });
+            }
+
+            try
+            {
+                var actualizada = await _plataformaServicio.SuspenderPersonaAsync(
+                    propietario.Id,
+                    propietario.NombreUsuario,
+                    propietario.NombreCompleto,
+                    id,
+                    peticion);
+
+                if (actualizada is null)
+                {
+                    return NotFound(new { mensaje = "La persona registrada no existe." });
+                }
+
+                return Ok(actualizada);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { mensaje = ex.Message });
+            }
+        }
+
+        [HttpPut("personas/{id:int}/estado")]
+        public async Task<ActionResult<PersonaRegistradaPlataformaDto>> CambiarEstadoActivoPersona(
+            int id,
+            [FromBody] PeticionCambiarEstadoActivoPersonaDto peticion)
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Propietario de la Plataforma." });
+            }
+
+            try
+            {
+                var actualizada = await _plataformaServicio.CambiarEstadoActivoPersonaAsync(
+                    propietario.Id,
+                    propietario.NombreUsuario,
+                    propietario.NombreCompleto,
+                    id,
+                    peticion);
+
+                if (actualizada is null)
+                {
+                    return NotFound(new { mensaje = "La persona registrada no existe." });
+                }
+
+                return Ok(actualizada);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { mensaje = ex.Message });
+            }
+        }
+
+        [HttpPut("personas/{id:int}/clave")]
+        public async Task<IActionResult> RestablecerClavePersona(
+            int id,
+            [FromBody] PeticionRestablecerClavePersonaPlataformaDto peticion)
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Propietario de la Plataforma." });
+            }
+
+            try
+            {
+                var exito = await _plataformaServicio.RestablecerClavePersonaAsync(
+                    propietario.Id,
+                    propietario.NombreUsuario,
+                    propietario.NombreCompleto,
+                    id,
+                    peticion);
+
+                if (!exito)
+                {
+                    return NotFound(new { mensaje = "La persona registrada no existe." });
+                }
+
+                return Ok(new { mensaje = "Contraseña actualizada y sesiones previas cerradas correctamente." });
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { mensaje = ex.Message });
+            }
+        }
+
+        [HttpPost("personas/{id:int}/codigo-recuperacion")]
+        public async Task<ActionResult<RespuestaCodigoRecuperacionDto>> GenerarCodigoRecuperacionPersona(int id)
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Propietario de la Plataforma." });
+            }
+
+            try
+            {
+                var respuesta = await _plataformaServicio.GenerarCodigoRecuperacionPersonaAsync(
+                    propietario.Id,
+                    propietario.NombreUsuario,
+                    propietario.NombreCompleto,
+                    id);
+
+                return Ok(respuesta);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { mensaje = ex.Message });
+            }
+        }
+
+        [HttpPost("personas/{id:int}/cerrar-sesiones")]
+        public async Task<ActionResult<PersonaRegistradaPlataformaDto>> CerrarSesionesPersona(
+            int id,
+            [FromBody] PeticionSuspenderPersonaPlataformaDto? peticion = null)
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Propietario de la Plataforma." });
+            }
+
+            var actualizada = await _plataformaServicio.RevocarSesionesPersonaAsync(
+                propietario.Id,
+                propietario.NombreUsuario,
+                propietario.NombreCompleto,
+                id,
+                peticion?.Motivo);
+
+            if (actualizada is null)
+            {
+                return NotFound(new { mensaje = "La persona registrada no existe." });
+            }
+
+            return Ok(actualizada);
+        }
+
+        [HttpGet("bitacora")]
+        public async Task<ActionResult<HistorialBitacoraPlataformaPaginadoDto>> ObtenerBitacora(
+            [FromQuery] int? usuarioAfectadoId = null,
+            [FromQuery] string? busqueda = null,
+            [FromQuery] int pagina = 1,
+            [FromQuery] int tamanoPagina = 20)
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Propietario de la Plataforma." });
+            }
+
+            var bitacora = await _plataformaServicio.ObtenerBitacoraPaginadaAsync(
+                usuarioAfectadoId,
+                busqueda,
+                pagina,
+                tamanoPagina);
+
+            return Ok(bitacora);
+        }
+
+        private UsuarioSistema? ObtenerPropietarioAutenticado()
+        {
+            if (HttpContext.Items.TryGetValue(
+                AutorizacionApiFiltro.ClaveUsuarioAutenticado,
+                out var valor)
+                && valor is UsuarioSistema usuario
+                && usuario.Rol == RolUsuario.PropietarioPlataforma)
+            {
+                return usuario;
+            }
+
+            return null;
+        }
+    }
+}

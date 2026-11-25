@@ -1,0 +1,31 @@
+# Archivos compilados y generados por .NET
+bin/
+obj/
+out/
+publish/
+
+# Bases de datos locales
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# Configuracion local y secretos
+.env
+.env.*
+!.env.example
+appsettings.*.local.json
+secret*.json
+secrets*.json
+*.pem
+*.pfx
+*.key
+
+# Archivos del sistema y temporales
+.DS_Store
+.vs/
+*.user
+*.bak
+*.dump
