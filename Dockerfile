@@ -2,11 +2,11 @@
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS compilacion
 WORKDIR /src
 
-COPY apigallera/apigallera.csproj apigallera/
-RUN dotnet restore apigallera/apigallera.csproj
+COPY apigallera.csproj ./
+RUN dotnet restore apigallera.csproj
 
-COPY apigallera/ apigallera/
-RUN dotnet publish apigallera/apigallera.csproj -c Release -o /app/publicacion --no-restore
+COPY . ./
+RUN dotnet publish apigallera.csproj -c Release -o /app/publicacion --no-restore
 
 # Etapa 2: Imagen final ligera de ejecución
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS ejecucion
@@ -22,8 +22,5 @@ COPY --from=compilacion /app/publicacion .
 
 USER app
 EXPOSE 5269
-
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD curl -fsS http://localhost:5269/health || exit 1
 
 ENTRYPOINT ["dotnet", "apigallera.dll"]
