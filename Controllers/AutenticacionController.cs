@@ -38,6 +38,15 @@ namespace SilogisApi.Controllers
 
                 return Ok(respuesta);
             }
+            catch (SeleccionColiseoRequeridaException ex)
+            {
+                return Conflict(new
+                {
+                    requiereSeleccionColiseo = true,
+                    mensaje = ex.Message,
+                    coliseos = ex.ColiseosDisponibles
+                });
+            }
             catch (SesionActivaEnOtroDispositivoException ex)
             {
                 return Conflict(new
@@ -116,6 +125,15 @@ namespace SilogisApi.Controllers
 
                 return Ok(respuesta);
             }
+            catch (SeleccionColiseoRequeridaException ex)
+            {
+                return Conflict(new
+                {
+                    requiereSeleccionColiseo = true,
+                    mensaje = ex.Message,
+                    coliseos = ex.ColiseosDisponibles
+                });
+            }
             catch (SesionActivaEnOtroDispositivoException ex)
             {
                 return Conflict(new
@@ -155,6 +173,15 @@ namespace SilogisApi.Controllers
             {
                 var respuesta = await _autenticacionServicio.SincronizarSesionClerkAsync(peticion);
                 return Ok(respuesta);
+            }
+            catch (SeleccionColiseoRequeridaException ex)
+            {
+                return Conflict(new
+                {
+                    requiereSeleccionColiseo = true,
+                    mensaje = ex.Message,
+                    coliseos = ex.ColiseosDisponibles
+                });
             }
             catch (SesionActivaEnOtroDispositivoException ex)
             {

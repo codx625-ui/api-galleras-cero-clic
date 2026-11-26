@@ -53,6 +53,17 @@ namespace SilogisApi.Services
         }
     }
 
+    public sealed class SeleccionColiseoRequeridaException : Exception
+    {
+        public IReadOnlyList<OpcionColiseoAccesoDto> ColiseosDisponibles { get; }
+
+        public SeleccionColiseoRequeridaException(IReadOnlyList<OpcionColiseoAccesoDto> coliseosDisponibles)
+            : base("Tus credenciales coinciden en más de un coliseo. Elige a cuál deseas ingresar.")
+        {
+            ColiseosDisponibles = coliseosDisponibles;
+        }
+    }
+
     public class AutenticacionServicio : IAutenticacionServicio
     {
         private const string AlfabetoCodigoColiseo = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -89,6 +100,25 @@ namespace SilogisApi.Services
             _servicioCorreo = servicioCorreo;
         }
 
+        private static (string Identificador, string? DniCandidato, string? CelularCandidato) ExtraerIdentificadoresAcceso(string entrada)
+        {
+            var limpio = entrada.Trim().ToLowerInvariant();
+            var soloDigitos = new string(entrada.Where(char.IsDigit).ToArray());
+
+            string? dniCandidato = soloDigitos.Length == 8 ? soloDigitos : null;
+            string? celularCandidato = null;
+            if (soloDigitos.Length == 9 && soloDigitos.StartsWith('9'))
+            {
+                celularCandidato = soloDigitos;
+            }
+            else if (soloDigitos.Length == 11 && soloDigitos.StartsWith("519", StringComparison.Ordinal))
+            {
+                celularCandidato = soloDigitos[2..];
+            }
+
+            return (limpio, dniCandidato, celularCandidato);
+        }
+
         public async Task<RespuestaLoginDto?> IniciarSesionAsync(
             string nombreUsuario,
             string clave,
@@ -101,83 +131,126 @@ namespace SilogisApi.Services
                 return null;
             }
 
-            var codigoNormalizado = codigoColiseo?.Trim().ToUpperInvariant();
-            var usuarioNormalizado = nombreUsuario.Trim().ToLowerInvariant();
+            var codigoNormalizado = string.IsNullOrWhiteSpace(codigoColiseo)
+                ? null
+                : codigoColiseo.Trim().ToUpperInvariant();
+            var (identificador, dniCandidato, celularCandidato) = ExtraerIdentificadoresAcceso(nombreUsuario);
             var dispositivoNormalizado = NormalizarDispositivoId(dispositivoId);
             var etiquetaNormalizada = NormalizarEtiquetaDispositivo(etiquetaDispositivo);
             var ahoraOffsetUtc = DateTimeOffset.UtcNow;
 
-            // 1. Acceso exclusivo del Propietario de la Plataforma (sin pertenecer a ninguna empresa)
-            var esIntentoPropietario = string.IsNullOrWhiteSpace(codigoNormalizado)
-                || codigoNormalizado == "PLATAFORMA"
-                || codigoNormalizado == "PROPIETARIO"
-                || (codigoNormalizado == "COL-PRINCIPAL" && usuarioNormalizado == "propietario");
+            // 1. Acceso del Propietario de la Plataforma
+            var esCodigoExclusivoPlataforma = codigoNormalizado == "PLATAFORMA" || codigoNormalizado == "PROPIETARIO";
+            var evaluarPropietario = codigoNormalizado is null
+                || esCodigoExclusivoPlataforma
+                || (codigoNormalizado == "COL-PRINCIPAL" && identificador == "propietario");
 
-            if (esIntentoPropietario)
+            if (evaluarPropietario)
             {
                 var propietario = await _contexto.PropietariosPlataforma
-                    .FirstOrDefaultAsync(p => p.NombreUsuario.ToLower() == usuarioNormalizado);
+                    .FirstOrDefaultAsync(p =>
+                        p.NombreUsuario.ToLower() == identificador
+                        || (p.CorreoElectronico != null && p.CorreoElectronico.ToLower() == identificador)
+                        || (dniCandidato != null && p.DocumentoIdentidad == dniCandidato)
+                        || (celularCandidato != null && p.Telefono == celularCandidato));
 
                 if (propietario is not null)
                 {
-                    if (!propietario.Activo || !VerificarClave(clave, propietario.ClaveHash, propietario.ClaveSalt))
+                    if (propietario.Activo && VerificarClave(clave, propietario.ClaveHash, propietario.ClaveSalt))
+                    {
+                        ValidarDispositivoUnicoPropietario(propietario, dispositivoNormalizado, ahoraOffsetUtc);
+                        var versionPropietarioAnterior = propietario.VersionSesion;
+                        propietario.VersionSesion = Math.Max(1, propietario.VersionSesion) + 1;
+                        propietario.DispositivoSesionActivaId = dispositivoNormalizado;
+                        propietario.EtiquetaDispositivoActivo = etiquetaNormalizada;
+                        propietario.UltimaActividadSesionUtc = ahoraOffsetUtc;
+                        propietario.UltimoAcceso = ahoraOffsetUtc;
+                        await _contexto.SaveChangesAsync();
+
+                        _memoria.Remove(ObtenerClaveCachePropietario(propietario.Id, propietario.NombreUsuario, versionPropietarioAnterior));
+                        PrecalentarCachePropietarioSesion(propietario);
+                        var tokenPropietario = GenerarTokenSesionPropietario(propietario);
+                        return ConstruirRespuestaLoginPropietario(propietario, tokenPropietario);
+                    }
+
+                    if (esCodigoExclusivoPlataforma)
                     {
                         return null;
                     }
-
-                    ValidarDispositivoUnicoPropietario(propietario, dispositivoNormalizado, ahoraOffsetUtc);
-                    var versionPropietarioAnterior = propietario.VersionSesion;
-                    propietario.VersionSesion = Math.Max(1, propietario.VersionSesion) + 1;
-                    propietario.DispositivoSesionActivaId = dispositivoNormalizado;
-                    propietario.EtiquetaDispositivoActivo = etiquetaNormalizada;
-                    propietario.UltimaActividadSesionUtc = ahoraOffsetUtc;
-                    propietario.UltimoAcceso = ahoraOffsetUtc;
-                    await _contexto.SaveChangesAsync();
-
-                    _memoria.Remove(ObtenerClaveCachePropietario(propietario.Id, propietario.NombreUsuario, versionPropietarioAnterior));
-                    PrecalentarCachePropietarioSesion(propietario);
-                    var tokenPropietario = GenerarTokenSesionPropietario(propietario);
-                    return ConstruirRespuestaLoginPropietario(propietario, tokenPropietario);
+                }
+                else if (esCodigoExclusivoPlataforma)
+                {
+                    return null;
                 }
             }
 
-            var empresa = await _contexto.EmpresasColiseo
-                .AsNoTracking()
-                .FirstOrDefaultAsync(e => string.IsNullOrWhiteSpace(codigoNormalizado)
-                    ? (e.CodigoAcceso == "COL-PRINCIPAL" || e.Id == 1)
-                    : e.CodigoAcceso == codigoNormalizado);
-
-            if (empresa is null || !empresa.Activa)
-            {
-                return null;
-            }
-
-            var usuario = await _contexto.UsuariosSistema
+            // 2. Búsqueda automática o filtrada en coliseos activos (por usuario, correo, DNI o celular)
+            var consultaCandidatos = _contexto.UsuariosSistema
                 .IgnoreQueryFilters()
-                .FirstOrDefaultAsync(u =>
-                    u.EmpresaId == empresa.Id &&
-                    u.NombreUsuario.ToLower() == usuarioNormalizado);
+                .Include(u => u.Empresa)
+                .Where(u =>
+                    u.Activo
+                    && u.Rol != RolUsuario.SecretarioActa
+                    && u.Empresa != null
+                    && u.Empresa.Activa
+                    && (u.NombreUsuario.ToLower() == identificador
+                        || (u.CorreoElectronico != null && u.CorreoElectronico.ToLower() == identificador)
+                        || (dniCandidato != null && u.DocumentoIdentidad == dniCandidato)
+                        || (celularCandidato != null && u.Telefono == celularCandidato)));
 
-            if (usuario == null
-                || !usuario.Activo
-                || usuario.Rol == RolUsuario.SecretarioActa)
+            if (codigoNormalizado is not null)
+            {
+                consultaCandidatos = consultaCandidatos.Where(u => u.Empresa!.CodigoAcceso == codigoNormalizado);
+            }
+
+            var candidatos = await consultaCandidatos.ToListAsync();
+            if (candidatos.Count == 0)
             {
                 return null;
             }
 
-            if (!VerificarClave(clave, usuario.ClaveHash, usuario.ClaveSalt))
+            var coincidenciasClave = candidatos
+                .Where(u => VerificarClave(clave, u.ClaveHash, u.ClaveSalt))
+                .ToList();
+
+            if (coincidenciasClave.Count == 0)
             {
                 return null;
             }
 
-            if (usuario.SuspendidoPorPlataforma)
+            var noSuspendidos = coincidenciasClave
+                .Where(u => !u.SuspendidoPorPlataforma)
+                .ToList();
+
+            if (noSuspendidos.Count == 0)
             {
+                var suspendido = coincidenciasClave[0];
                 var whatsappSoporte = _configuracion["Seguridad:WhatsappSoportePlataforma"]?.Trim()
                     is { Length: > 0 } numero
                     ? numero
                     : "+51 999 000 000";
-                throw new CuentaSuspendidaPlataformaException(usuario.MotivoSuspensionPlataforma, whatsappSoporte);
+                throw new CuentaSuspendidaPlataformaException(suspendido.MotivoSuspensionPlataforma, whatsappSoporte);
             }
+
+            // Si coincide con usuario + contraseña en más de un coliseo activo, pedir elección de 1 toque
+            if (noSuspendidos.Count > 1)
+            {
+                var opciones = noSuspendidos
+                    .OrderBy(u => u.Empresa!.NombreComercial)
+                    .Select(u => new OpcionColiseoAccesoDto
+                    {
+                        CodigoColiseo = u.Empresa!.CodigoAcceso,
+                        NombreEmpresa = u.Empresa!.NombreComercial,
+                        Ciudad = u.Empresa!.Ciudad ?? string.Empty,
+                        RolEtiqueta = JerarquiaRoles.ObtenerEtiquetaRol(u.Rol)
+                    })
+                    .ToList();
+
+                throw new SeleccionColiseoRequeridaException(opciones);
+            }
+
+            var usuario = noSuspendidos[0];
+            var empresa = usuario.Empresa!;
 
             ValidarDispositivoUnicoUsuario(usuario, dispositivoNormalizado, ahoraOffsetUtc);
 
@@ -2105,15 +2178,15 @@ namespace SilogisApi.Services
 
         public async Task RecuperarClaveConCodigoAsync(PeticionRecuperarClaveDto peticion)
         {
-            var codigoColiseo = peticion.CodigoColiseo?.Trim().ToUpperInvariant() ?? string.Empty;
-            var nombreUsuario = peticion.NombreUsuario?.Trim().ToLowerInvariant() ?? string.Empty;
+            var codigoColiseo = string.IsNullOrWhiteSpace(peticion.CodigoColiseo)
+                ? null
+                : peticion.CodigoColiseo.Trim().ToUpperInvariant();
+            var (identificador, dniCandidato, celularCandidato) = ExtraerIdentificadoresAcceso(peticion.NombreUsuario ?? string.Empty);
             var codigoRecuperacion = peticion.CodigoRecuperacion?.Trim().ToUpperInvariant() ?? string.Empty;
 
-            if (string.IsNullOrWhiteSpace(codigoColiseo)
-                || string.IsNullOrWhiteSpace(nombreUsuario)
-                || string.IsNullOrWhiteSpace(codigoRecuperacion))
+            if (string.IsNullOrWhiteSpace(identificador) || string.IsNullOrWhiteSpace(codigoRecuperacion))
             {
-                throw new InvalidOperationException("Complete el código de coliseo, el usuario y el código de recuperación.");
+                throw new InvalidOperationException("Completa el usuario y el código de recuperación.");
             }
 
             if (string.IsNullOrWhiteSpace(peticion.NuevaClave) || peticion.NuevaClave.Length < 6)
@@ -2121,32 +2194,40 @@ namespace SilogisApi.Services
                 throw new InvalidOperationException("La nueva contraseña debe tener al menos 6 caracteres.");
             }
 
-            var empresa = await _contexto.EmpresasColiseo
-                .AsNoTracking()
-                .FirstOrDefaultAsync(e => e.CodigoAcceso == codigoColiseo && e.Activa);
-
-            if (empresa is null)
-            {
-                throw new InvalidOperationException("Los datos de recuperación no son válidos o el código expiró.");
-            }
-
-            var usuario = await _contexto.UsuariosSistema
+            var ahoraUtc = DateTime.UtcNow;
+            var consulta = _contexto.UsuariosSistema
                 .IgnoreQueryFilters()
-                .FirstOrDefaultAsync(u =>
-                    u.EmpresaId == empresa.Id
-                    && u.NombreUsuario.ToLower() == nombreUsuario
-                    && u.Activo);
+                .Include(u => u.Empresa)
+                .Where(u =>
+                    u.Activo
+                    && u.Rol == RolUsuario.Duenio
+                    && u.Empresa != null
+                    && u.Empresa.Activa
+                    && u.CodigoRecuperacionHash != null
+                    && u.CodigoRecuperacionSalt != null
+                    && u.CodigoRecuperacionExpira.HasValue
+                    && u.CodigoRecuperacionExpira.Value >= ahoraUtc
+                    && (u.NombreUsuario.ToLower() == identificador
+                        || (u.CorreoElectronico != null && u.CorreoElectronico.ToLower() == identificador)
+                        || (dniCandidato != null && u.DocumentoIdentidad == dniCandidato)
+                        || (celularCandidato != null && u.Telefono == celularCandidato)));
 
-            if (usuario is null
-                || usuario.Rol != RolUsuario.Duenio
-                || string.IsNullOrWhiteSpace(usuario.CodigoRecuperacionHash)
-                || string.IsNullOrWhiteSpace(usuario.CodigoRecuperacionSalt)
-                || !usuario.CodigoRecuperacionExpira.HasValue
-                || usuario.CodigoRecuperacionExpira.Value < DateTime.UtcNow
-                || !VerificarClave(codigoRecuperacion, usuario.CodigoRecuperacionHash, usuario.CodigoRecuperacionSalt))
+            if (codigoColiseo is not null)
+            {
+                consulta = consulta.Where(u => u.Empresa!.CodigoAcceso == codigoColiseo);
+            }
+
+            var candidatos = await consulta.ToListAsync();
+            var coincidencias = candidatos
+                .Where(u => VerificarClave(codigoRecuperacion, u.CodigoRecuperacionHash!, u.CodigoRecuperacionSalt!))
+                .ToList();
+
+            if (coincidencias.Count != 1)
             {
                 throw new InvalidOperationException("Los datos de recuperación no son válidos o el código expiró.");
             }
+
+            var usuario = coincidencias[0];
 
             var versionAnterior = usuario.VersionSesion;
             CrearHashClave(peticion.NuevaClave, out var claveHash, out var claveSalt);

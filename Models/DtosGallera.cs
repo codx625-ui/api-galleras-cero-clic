@@ -587,6 +587,14 @@ namespace SilogisApi.Models
         public string? EtiquetaDispositivo { get; set; }
     }
 
+    public class OpcionColiseoAccesoDto
+    {
+        public string CodigoColiseo { get; set; } = string.Empty;
+        public string NombreEmpresa { get; set; } = string.Empty;
+        public string Ciudad { get; set; } = string.Empty;
+        public string RolEtiqueta { get; set; } = string.Empty;
+    }
+
     public class PeticionRegistrarAccesoRapidoDto
     {
         public string DispositivoId { get; set; } = string.Empty;
@@ -759,7 +767,7 @@ namespace SilogisApi.Models
 
     public class PeticionRecuperarClaveDto
     {
-        public string CodigoColiseo { get; set; } = string.Empty;
+        public string? CodigoColiseo { get; set; }
         public string NombreUsuario { get; set; } = string.Empty;
         public string CodigoRecuperacion { get; set; } = string.Empty;
         public string NuevaClave { get; set; } = string.Empty;
