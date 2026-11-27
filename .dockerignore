@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+bin/
+obj/
+out/
+logs/
+*.db
+*.db-shm
+*.db-wal
+.vs/
+.vscode/
+.git/
+Temp/
+temp/
+tmp/

@@ -11,6 +11,85 @@ namespace SilogisApi.Models
     {
         public const int MaximoGallosPorPersona = 8;
 
+        public static readonly IReadOnlyList<string> MetodosPagoPermitidos = new[]
+        {
+            "Efectivo",
+            "Yape",
+            "Plin",
+            "Tarjeta"
+        };
+
+        public static string? NormalizarMetodoPagoInscripcion(string? metodoPago)
+        {
+            if (string.IsNullOrWhiteSpace(metodoPago))
+            {
+                return null;
+            }
+
+            return MetodosPagoPermitidos.FirstOrDefault(item =>
+                string.Equals(item, metodoPago.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static string? ValidarPagoInscripcion(
+            int cantidadGallos,
+            int cantidadPagadaActualGalpon,
+            int cantidadPagadaActualPersona,
+            string? metodoPago,
+            string? numeroComprobante,
+            string? observaciones,
+            int cantidadMinimaRequerida = 1,
+            string? documentoIdentidad = null)
+        {
+            var minimo = Math.Max(1, cantidadMinimaRequerida);
+            if (cantidadGallos < minimo)
+            {
+                return minimo == 1
+                    ? "Debe indicar al menos 1 gallo para cobrar la inscripción."
+                    : $"Debe cobrar al menos {minimo} gallo(s) para completar el registro.";
+            }
+
+            if (cantidadGallos > MaximoGallosPorPersona)
+            {
+                return $"No se pueden cobrar más de {MaximoGallosPorPersona} gallos por persona.";
+            }
+
+            if (cantidadPagadaActualGalpon + cantidadGallos > MaximoGallosPorPersona)
+            {
+                var restantesGalpon = Math.Max(0, MaximoGallosPorPersona - cantidadPagadaActualGalpon);
+                return restantesGalpon == 0
+                    ? $"Este galpón ya tiene pagado el máximo de {MaximoGallosPorPersona} gallos."
+                    : $"Solo puede pagar {restantesGalpon} gallo(s) adicional(es) para este galpón (máximo {MaximoGallosPorPersona}).";
+            }
+
+            if (cantidadPagadaActualPersona + cantidadGallos > MaximoGallosPorPersona)
+            {
+                var restantesPersona = Math.Max(0, MaximoGallosPorPersona - cantidadPagadaActualPersona);
+                var etiquetaDni = string.IsNullOrWhiteSpace(documentoIdentidad)
+                    ? "este dueño"
+                    : $"el dueño con DNI {documentoIdentidad.Trim()}";
+                return restantesPersona == 0
+                    ? $"No se pueden registrar más pagos: {etiquetaDni} ya completó el pago máximo de {MaximoGallosPorPersona} gallos."
+                    : $"Solo quedan {restantesPersona} gallo(s) disponibles por pagar para {etiquetaDni}.";
+            }
+
+            if (NormalizarMetodoPagoInscripcion(metodoPago) is null)
+            {
+                return "Seleccione un método de pago válido (Efectivo, Yape, Plin o Tarjeta).";
+            }
+
+            if (!string.IsNullOrWhiteSpace(numeroComprobante) && numeroComprobante.Trim().Length > 80)
+            {
+                return "El número de comprobante u operación no puede superar los 80 caracteres.";
+            }
+
+            if (!string.IsNullOrWhiteSpace(observaciones) && observaciones.Trim().Length > 300)
+            {
+                return "Las observaciones del pago no pueden superar los 300 caracteres.";
+            }
+
+            return null;
+        }
+
         public static string? ValidarDatosCompletosDuenio(
             string? nombreGalpon,
             string? nombreDuenio,

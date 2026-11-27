@@ -19,6 +19,7 @@ namespace SilogisApi.Services
             PeticionRegistrarAccesoRapidoDto peticion);
         Task<RespuestaLoginDto?> IniciarSesionRapidaAsync(PeticionIniciarSesionRapidaDto peticion);
         Task RevocarAccesoRapidoAsync(PeticionRevocarAccesoRapidoDto peticion);
+        void InvalidarCacheSesionUsuario(int empresaId, int usuarioId, string nombreUsuario, int versionSesion);
         Task<bool> CerrarSesionesUsuarioEmpresaAsync(int empresaId, int usuarioIdActual, int usuarioDestinoId);
         Task<RespuestaLoginDto> RegistrarEmpresaAsync(PeticionRegistrarEmpresaDto peticion);
         Task<RespuestaSincronizarClerkDto> SincronizarSesionClerkAsync(PeticionSincronizarClerkDto peticion);

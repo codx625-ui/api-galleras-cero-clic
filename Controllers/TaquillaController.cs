@@ -33,13 +33,16 @@ namespace SilogisApi.Controllers
         [HttpGet]
         public async Task<ActionResult<ResumenTaquillaDto>> ObtenerResumen([FromQuery] int eventoId)
         {
-            var evento = await _context.EventosGallera.FirstOrDefaultAsync(e => e.Id == eventoId);
+            var evento = await _context.EventosGallera
+                .AsNoTracking()
+                .FirstOrDefaultAsync(e => e.Id == eventoId);
             if (evento is null)
             {
                 return NotFound("Evento no encontrado.");
             }
 
             var ventas = await _context.VentasTaquilla
+                .AsNoTracking()
                 .Where(v => v.EventoId == eventoId)
                 .OrderByDescending(v => v.FechaVenta)
                 .ToListAsync();

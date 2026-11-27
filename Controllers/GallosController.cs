@@ -29,6 +29,12 @@ namespace SilogisApi.Controllers
             _transmisionesApuestas = transmisionesApuestas;
         }
 
+        [RolesPermitidos(
+            RolUsuario.Administrador,
+            RolUsuario.MesaInscripcionBalanza,
+            RolUsuario.OperadorEmparejamientosPactos,
+            RolUsuario.OperadorApuestas,
+            RolUsuario.JuezPelea)]
         [HttpGet]
         public async Task<ActionResult<IEnumerable<GalloCombate>>> ObtenerTodos(
             [FromQuery] int? eventoId,
@@ -41,6 +47,7 @@ namespace SilogisApi.Controllers
                 return Unauthorized("Inicie sesión para consultar los gallos.");
             }
 
+            var puedeVerPii = PuedeVerDatosContacto(usuario);
             var consulta = _context.GallosCombate
                 .AsNoTracking()
                 .AsQueryable();
@@ -81,8 +88,8 @@ namespace SilogisApi.Controllers
                             EventoId = g.Galpon.EventoId,
                             NombreGalpon = g.Galpon.NombreGalpon,
                             NombreDuenio = g.Galpon.NombreDuenio,
-                            DocumentoIdentidad = g.Galpon.DocumentoIdentidad,
-                            Telefono = g.Galpon.Telefono,
+                            DocumentoIdentidad = puedeVerPii ? g.Galpon.DocumentoIdentidad : null,
+                            Telefono = puedeVerPii ? g.Galpon.Telefono : null,
                             Ciudad = g.Galpon.Ciudad,
                             Pais = g.Galpon.Pais,
                             FotoUrl = null,
@@ -99,11 +106,25 @@ namespace SilogisApi.Controllers
                 gallos = await consulta
                     .Include(g => g.Galpon)
                     .ToListAsync();
+
+                if (!puedeVerPii)
+                {
+                    foreach (var g in gallos)
+                    {
+                        OcultarPiiGalponGallo(g);
+                    }
+                }
             }
 
             return Ok(gallos.OrderBy(g => g.PesoGramos));
         }
 
+        [RolesPermitidos(
+            RolUsuario.Administrador,
+            RolUsuario.MesaInscripcionBalanza,
+            RolUsuario.OperadorEmparejamientosPactos,
+            RolUsuario.OperadorApuestas,
+            RolUsuario.JuezPelea)]
         [HttpGet("{id:int}")]
         public async Task<ActionResult<GalloCombate>> ObtenerPorId(int id)
         {
@@ -118,9 +139,25 @@ namespace SilogisApi.Controllers
                 .Include(g => g.Galpon)
                 .FirstOrDefaultAsync(g => g.Id == id);
 
-            return gallo is null ? NotFound("Gallo no encontrado.") : Ok(gallo);
+            if (gallo is null)
+            {
+                return NotFound("Gallo no encontrado.");
+            }
+
+            if (!PuedeVerDatosContacto(usuario))
+            {
+                OcultarPiiGalponGallo(gallo);
+            }
+
+            return Ok(gallo);
         }
 
+        [RolesPermitidos(
+            RolUsuario.Administrador,
+            RolUsuario.MesaInscripcionBalanza,
+            RolUsuario.OperadorEmparejamientosPactos,
+            RolUsuario.OperadorApuestas,
+            RolUsuario.JuezPelea)]
         [HttpGet("elegibilidad")]
         public async Task<ActionResult<IEnumerable<ResultadoElegibilidadGallo>>> ObtenerElegibilidadEvento(
             [FromQuery] int eventoId)
@@ -298,93 +335,137 @@ namespace SilogisApi.Controllers
                 return StatusCode(StatusCodes.Status403Forbidden);
             }
 
-            if (string.IsNullOrWhiteSpace(peticion.NumeroAnillo))
+            if (string.IsNullOrWhiteSpace(peticion.NumeroAnillo) || peticion.NumeroAnillo.Trim().Length > 40)
             {
-                return BadRequest("El número de anillo es obligatorio.");
+                return BadRequest("El número de anillo es obligatorio y no debe superar los 40 caracteres.");
             }
 
-            if (peticion.PesoGramos <= 0 || peticion.PesoGramos > 10000m)
+            if (!Enum.IsDefined(peticion.EstadoSanitario))
             {
-                return BadRequest("El peso debe ser mayor a 0 y no superar 10,000 gramos.");
+                return BadRequest("El estado sanitario indicado no es válido.");
             }
 
-            var evento = await _context.EventosGallera.FirstOrDefaultAsync(e => e.Id == peticion.EventoId);
-            if (evento is null)
+            if (peticion.PesoGramos < 100m || peticion.PesoGramos > 10000m)
             {
-                return NotFound("El evento especificado no existe.");
+                return BadRequest("El peso debe estar entre 100 y 10,000 gramos.");
             }
 
-            if (evento.Estado == EstadoEvento.InscripcionCerrada || evento.Estado == EstadoEvento.Finalizado)
+            var colorLimpio = string.IsNullOrWhiteSpace(peticion.ColorPluma) ? "Giro" : peticion.ColorPluma.Trim();
+            var armaLimpia = string.IsNullOrWhiteSpace(peticion.TipoArma) ? "Carey" : peticion.TipoArma.Trim();
+            var obsLimpia = string.IsNullOrWhiteSpace(peticion.MotivoObservacion) ? null : peticion.MotivoObservacion.Trim();
+            if (colorLimpio.Length > 60 || armaLimpia.Length > 60 || (obsLimpia?.Length ?? 0) > 200)
             {
-                return BadRequest("No se pueden registrar nuevos gallos; las inscripciones o el evento están cerrados.");
+                return BadRequest("Los campos de pluma, arma u observación superan el largo máximo permitido.");
             }
 
-            var galpon = await _context.Galpones.FirstOrDefaultAsync(t => t.Id == peticion.GalponId);
-            if (galpon is null || galpon.EventoId != peticion.EventoId)
+            if ((peticion.EstadoSanitario == EstadoSanitarioGallo.Observado || peticion.EstadoSanitario == EstadoSanitarioGallo.Rechazado)
+                && string.IsNullOrWhiteSpace(obsLimpia))
             {
-                return BadRequest("La galpon especificada no pertenece a este evento.");
+                return BadRequest("Indique el motivo al marcar un gallo como observado o rechazado.");
             }
-
-            if (galpon.Suspendida)
-            {
-                return BadRequest("No se pueden agregar gallos porque esta galpon se encuentra suspendida.");
-            }
-
-            var cantidadActualGalpon = await _context.GallosCombate
-                .CountAsync(g => g.EventoId == peticion.EventoId && g.GalponId == galpon.Id);
-
-            var documentoDuenio = galpon.DocumentoIdentidad?.Trim();
-            var cantidadActualPersona = !string.IsNullOrWhiteSpace(documentoDuenio)
-                ? await _context.GallosCombate.CountAsync(g =>
-                    g.EventoId == peticion.EventoId &&
-                    g.Galpon != null &&
-                    g.Galpon.DocumentoIdentidad == documentoDuenio)
-                : cantidadActualGalpon;
-
-            var errorCupo = ReglasInscripcion.ValidarCupoGallosPersona(
-                cantidadActualGalpon,
-                cantidadActualPersona,
-                cantidadNueva: 1,
-                documentoIdentidad: documentoDuenio);
-            if (errorCupo is not null)
-            {
-                return BadRequest(errorCupo);
-            }
-
-            var anilloNormalizado = peticion.NumeroAnillo.Trim().ToUpperInvariant();
-
-            // Validar que el anillo no esté duplicado en este evento
-            var anilloDuplicado = await _context.GallosCombate
-                .AnyAsync(g => g.EventoId == peticion.EventoId && g.NumeroAnillo.ToUpper() == anilloNormalizado);
-
-            if (anilloDuplicado)
-            {
-                return BadRequest($"El número de anillo '{anilloNormalizado}' ya fue registrado en este evento.");
-            }
-
-            var nuevoGallo = new GalloCombate
-            {
-                EventoId = peticion.EventoId,
-                GalponId = peticion.GalponId,
-                NumeroAnillo = anilloNormalizado,
-                PesoGramos = peticion.PesoGramos,
-                ColorPluma = string.IsNullOrWhiteSpace(peticion.ColorPluma) ? "Giro" : peticion.ColorPluma.Trim(),
-                TipoArma = string.IsNullOrWhiteSpace(peticion.TipoArma) ? "Carey" : peticion.TipoArma.Trim(),
-                EstadoSanitario = peticion.EstadoSanitario,
-                MotivoObservacion = peticion.MotivoObservacion?.Trim(),
-                CasillaJaula = string.Empty,
-                FechaPesaje = DateTimeOffset.UtcNow
-            };
 
             await using var transaccion = await _context.Database.BeginTransactionAsync();
-            _context.GallosCombate.Add(nuevoGallo);
-            await _context.SaveChangesAsync();
-            nuevoGallo.CasillaJaula = nuevoGallo.Id.ToString("D4");
-            await _context.SaveChangesAsync();
-            await transaccion.CommitAsync();
-            _transmisionesTorneo.Publicar(nuevoGallo.EventoId, "GalloActualizado", nuevoGallo.Id);
+            try
+            {
+                if (_context.Database.IsRelational())
+                {
+                    await _context.EventosGallera
+                        .FromSqlInterpolated($"SELECT * FROM \"EventosGallera\" WHERE \"Id\" = {peticion.EventoId} FOR UPDATE")
+                        .IgnoreQueryFilters()
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync();
+                }
 
-            return CreatedAtAction(nameof(ObtenerPorId), new { id = nuevoGallo.Id }, nuevoGallo);
+                var evento = await _context.EventosGallera
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(e => e.Id == peticion.EventoId);
+                if (evento is null)
+                {
+                    await transaccion.RollbackAsync();
+                    return NotFound("El evento especificado no existe.");
+                }
+
+                if (evento.Estado == EstadoEvento.InscripcionCerrada || evento.Estado == EstadoEvento.Finalizado)
+                {
+                    await transaccion.RollbackAsync();
+                    return BadRequest("No se pueden registrar nuevos gallos; las inscripciones o el evento están cerrados.");
+                }
+
+                var galpon = await _context.Galpones.FirstOrDefaultAsync(t => t.Id == peticion.GalponId);
+                if (galpon is null || galpon.EventoId != peticion.EventoId)
+                {
+                    await transaccion.RollbackAsync();
+                    return BadRequest("La galpon especificada no pertenece a este evento.");
+                }
+
+                if (galpon.Suspendida)
+                {
+                    await transaccion.RollbackAsync();
+                    return BadRequest("No se pueden agregar gallos porque esta galpon se encuentra suspendida.");
+                }
+
+                var cantidadActualGalpon = await _context.GallosCombate
+                    .CountAsync(g => g.EventoId == peticion.EventoId && g.GalponId == galpon.Id);
+
+                var documentoDuenio = galpon.DocumentoIdentidad?.Trim();
+                var cantidadActualPersona = !string.IsNullOrWhiteSpace(documentoDuenio)
+                    ? await _context.GallosCombate.CountAsync(g =>
+                        g.EventoId == peticion.EventoId &&
+                        g.Galpon != null &&
+                        g.Galpon.DocumentoIdentidad == documentoDuenio)
+                    : cantidadActualGalpon;
+
+                var errorCupo = ReglasInscripcion.ValidarCupoGallosPersona(
+                    cantidadActualGalpon,
+                    cantidadActualPersona,
+                    cantidadNueva: 1,
+                    documentoIdentidad: documentoDuenio);
+                if (errorCupo is not null)
+                {
+                    await transaccion.RollbackAsync();
+                    return BadRequest(errorCupo);
+                }
+
+                var anilloNormalizado = peticion.NumeroAnillo.Trim().ToUpperInvariant();
+
+                // Validar que el anillo no esté duplicado en este evento
+                var anilloDuplicado = await _context.GallosCombate
+                    .AnyAsync(g => g.EventoId == peticion.EventoId && g.NumeroAnillo.ToUpper() == anilloNormalizado);
+
+                if (anilloDuplicado)
+                {
+                    await transaccion.RollbackAsync();
+                    return BadRequest($"El número de anillo '{anilloNormalizado}' ya fue registrado en este evento.");
+                }
+
+                var nuevoGallo = new GalloCombate
+                {
+                    EventoId = peticion.EventoId,
+                    GalponId = peticion.GalponId,
+                    NumeroAnillo = anilloNormalizado,
+                    PesoGramos = decimal.Round(peticion.PesoGramos, 2),
+                    ColorPluma = colorLimpio,
+                    TipoArma = armaLimpia,
+                    EstadoSanitario = peticion.EstadoSanitario,
+                    MotivoObservacion = obsLimpia,
+                    CasillaJaula = string.Empty,
+                    FechaPesaje = DateTimeOffset.UtcNow
+                };
+
+                _context.GallosCombate.Add(nuevoGallo);
+                await _context.SaveChangesAsync();
+                nuevoGallo.CasillaJaula = nuevoGallo.Id.ToString("D4");
+                await _context.SaveChangesAsync();
+                await transaccion.CommitAsync();
+                _transmisionesTorneo.Publicar(nuevoGallo.EventoId, "GalloActualizado", nuevoGallo.Id);
+
+                return CreatedAtAction(nameof(ObtenerPorId), new { id = nuevoGallo.Id }, nuevoGallo);
+            }
+            catch
+            {
+                await transaccion.RollbackAsync();
+                throw;
+            }
         }
 
         [RolesPermitidos(RolUsuario.Administrador, RolUsuario.MesaInscripcionBalanza)]
@@ -421,14 +502,33 @@ namespace SilogisApi.Controllers
                 return BadRequest("No se pueden modificar gallos de un evento finalizado.");
             }
 
-            if (string.IsNullOrWhiteSpace(gallo.NumeroAnillo))
+            if (string.IsNullOrWhiteSpace(gallo.NumeroAnillo) || gallo.NumeroAnillo.Trim().Length > 40)
             {
-                return BadRequest("El número de anillo es obligatorio.");
+                return BadRequest("El número de anillo es obligatorio y no debe superar los 40 caracteres.");
             }
 
-            if (gallo.PesoGramos <= 0 || gallo.PesoGramos > 10000m)
+            if (!Enum.IsDefined(gallo.EstadoSanitario))
             {
-                return BadRequest("El peso debe ser mayor a 0 y no superar 10,000 gramos.");
+                return BadRequest("El estado sanitario indicado no es válido.");
+            }
+
+            if (gallo.PesoGramos < 100m || gallo.PesoGramos > 10000m)
+            {
+                return BadRequest("El peso debe estar entre 100 y 10,000 gramos.");
+            }
+
+            var colorLimpio = string.IsNullOrWhiteSpace(gallo.ColorPluma) ? existente.ColorPluma : gallo.ColorPluma.Trim();
+            var armaLimpia = string.IsNullOrWhiteSpace(gallo.TipoArma) ? existente.TipoArma : gallo.TipoArma.Trim();
+            var obsLimpia = string.IsNullOrWhiteSpace(gallo.MotivoObservacion) ? null : gallo.MotivoObservacion.Trim();
+            if (colorLimpio.Length > 60 || armaLimpia.Length > 60 || (obsLimpia?.Length ?? 0) > 200)
+            {
+                return BadRequest("Los campos de pluma, arma u observación superan el largo máximo permitido.");
+            }
+
+            if ((gallo.EstadoSanitario == EstadoSanitarioGallo.Observado || gallo.EstadoSanitario == EstadoSanitarioGallo.Rechazado)
+                && string.IsNullOrWhiteSpace(obsLimpia))
+            {
+                return BadRequest("Indique el motivo al marcar un gallo como observado o rechazado.");
             }
 
             var anilloNormalizado = gallo.NumeroAnillo.Trim().ToUpperInvariant();
@@ -442,11 +542,11 @@ namespace SilogisApi.Controllers
             }
 
             existente.NumeroAnillo = anilloNormalizado;
-            existente.PesoGramos = gallo.PesoGramos;
-            existente.ColorPluma = string.IsNullOrWhiteSpace(gallo.ColorPluma) ? existente.ColorPluma : gallo.ColorPluma.Trim();
-            existente.TipoArma = string.IsNullOrWhiteSpace(gallo.TipoArma) ? existente.TipoArma : gallo.TipoArma.Trim();
+            existente.PesoGramos = decimal.Round(gallo.PesoGramos, 2);
+            existente.ColorPluma = colorLimpio;
+            existente.TipoArma = armaLimpia;
             existente.EstadoSanitario = gallo.EstadoSanitario;
-            existente.MotivoObservacion = gallo.MotivoObservacion?.Trim();
+            existente.MotivoObservacion = obsLimpia;
 
             await _context.SaveChangesAsync();
             _transmisionesTorneo.Publicar(existente.EventoId, "GalloActualizado", existente.Id);
@@ -523,6 +623,23 @@ namespace SilogisApi.Controllers
         {
             return JerarquiaRoles.EsRolDirectivo(usuario.Rol)
                 || usuario.Rol == RolUsuario.MesaInscripcionBalanza;
+        }
+
+        private static bool PuedeVerDatosContacto(UsuarioSistema usuario)
+        {
+            return JerarquiaRoles.EsRolDirectivo(usuario.Rol)
+                || usuario.Rol == RolUsuario.MesaInscripcionBalanza;
+        }
+
+        private static void OcultarPiiGalponGallo(GalloCombate gallo)
+        {
+            if (gallo.Galpon is null)
+            {
+                return;
+            }
+
+            gallo.Galpon.DocumentoIdentidad = null;
+            gallo.Galpon.Telefono = null;
         }
     }
 }

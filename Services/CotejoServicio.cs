@@ -352,6 +352,12 @@ namespace SilogisApi.Services
                     ? $" Apuesta convenida: S/ {montoNormalizado.Value:F2}."
                     : string.Empty;
 
+                var notasLibre = $"Desafío libre pactado fuera del campeonato oficial.{textoApuesta} Motivo: {motivoLimpio}";
+                if (notasLibre.Length > 500)
+                {
+                    notasLibre = notasLibre[..500];
+                }
+
                 var peleaLibre = new PeleaCombate
                 {
                     EventoId = peticion.EventoId,
@@ -367,7 +373,7 @@ namespace SilogisApi.Services
                     Resultado = ResultadoPelea.Pendiente,
                     DuracionSegundos = 0,
                     MotivoFin = MotivoFinalizacionPelea.Pendiente,
-                    NotasJuez = $"Desafío libre pactado fuera del campeonato oficial.{textoApuesta} Motivo: {motivoLimpio}"
+                    NotasJuez = notasLibre
                 };
 
                 _context.PeleasCombate.Add(peleaLibre);
@@ -377,6 +383,12 @@ namespace SilogisApi.Services
                 // en estado PendienteCustodia hasta que el Operador de Apuestas reciba el dinero en caja.
                 if (montoNormalizado.HasValue && montoNormalizado.Value > 0m)
                 {
+                    var notasPacto = $"Desafío entre dueños ({galloRojo.Galpon?.NombreDuenio} vs {galloAzul.Galpon?.NombreDuenio}). {motivoLimpio}";
+                    if (notasPacto.Length > 500)
+                    {
+                        notasPacto = notasPacto[..500];
+                    }
+
                     var pactoPendiente = new PactoApuesta
                     {
                         EventoId = peticion.EventoId,
@@ -394,7 +406,7 @@ namespace SilogisApi.Services
                         Estado = EstadoPactoApuesta.PendienteCustodia,
                         NombreUsuarioOperador = "Mesa de Emparejamientos",
                         FechaRegistro = DateTimeOffset.UtcNow,
-                        Notas = $"Desafío entre dueños ({galloRojo.Galpon?.NombreDuenio} vs {galloAzul.Galpon?.NombreDuenio}). {motivoLimpio}"
+                        Notas = notasPacto
                     };
                     _context.PactosApuesta.Add(pactoPendiente);
                     await _context.SaveChangesAsync();
@@ -811,12 +823,20 @@ namespace SilogisApi.Services
                 ? ventasTaquilla.Sum(v => v.TotalSoles)
                 : (evento.CantidadEntradasVendidas * evento.PrecioEntradaTaquillaSoles);
 
-            var recaudacionInscripciones = totalGallos * evento.TarifaInscripcionSoles;
+            var pagosInscripcion = await _context.PagosInscripcion
+                .AsNoTracking()
+                .Where(p => p.EventoId == eventoId)
+                .Select(p => p.TotalSoles)
+                .ToListAsync();
+
+            var recaudacionInscripciones = pagosInscripcion.Count > 0
+                ? decimal.Round(pagosInscripcion.Sum(), 2)
+                : decimal.Round(totalGallos * evento.TarifaInscripcionSoles, 2);
             var totalGeneral = recaudacionInscripciones + recaudacionTaquilla;
 
             var porcentajePozo = evento.PorcentajePozoPremios is > 0m and <= 100m
                 ? evento.PorcentajePozoPremios
-                : 70m;
+                : 50m;
 
             // Pozo de premios configurable por evento sobre las inscripciones
             var pozoPremios = Math.Round(recaudacionInscripciones * porcentajePozo / 100m, 2);
@@ -1504,10 +1524,14 @@ namespace SilogisApi.Services
             if (rojo?.Galpon is not null)
             {
                 rojo.Galpon.FotoUrl = UtilidadesFotos.ResolverUrlFotoLigera(rojo.Galpon.Id, rojo.Galpon.FotoUrl);
+                rojo.Galpon.DocumentoIdentidad = null;
+                rojo.Galpon.Telefono = null;
             }
             if (azul?.Galpon is not null)
             {
                 azul.Galpon.FotoUrl = UtilidadesFotos.ResolverUrlFotoLigera(azul.Galpon.Id, azul.Galpon.FotoUrl);
+                azul.Galpon.DocumentoIdentidad = null;
+                azul.Galpon.Telefono = null;
             }
         }
 
@@ -1518,6 +1542,7 @@ namespace SilogisApi.Services
                 return;
             }
 
+            pelea.NotasJuez = null;
             LimpiarFotosParaRespuestaLigera(pelea.GalloRojo, pelea.GalloAzul);
         }
     }

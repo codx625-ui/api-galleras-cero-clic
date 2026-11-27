@@ -82,6 +82,12 @@ namespace SilogisApi.Controllers
             }
         }
 
+        [RolesPermitidos(
+            RolUsuario.Administrador,
+            RolUsuario.OperadorEmparejamientosPactos,
+            RolUsuario.JuezPelea,
+            RolUsuario.MesaInscripcionBalanza,
+            RolUsuario.OperadorApuestas)]
         [HttpGet("leaderboard/{eventoId:int}")]
         public async Task<ActionResult<IEnumerable<ElementoLeaderboardDto>>> ObtenerLeaderboard(int eventoId)
         {
@@ -97,6 +103,12 @@ namespace SilogisApi.Controllers
             return Ok(leaderboard);
         }
 
+        [RolesPermitidos(
+            RolUsuario.Administrador,
+            RolUsuario.OperadorEmparejamientosPactos,
+            RolUsuario.JuezPelea,
+            RolUsuario.MesaInscripcionBalanza,
+            RolUsuario.OperadorApuestas)]
         [HttpGet("pelea-mas-rapida/{eventoId:int}")]
         public async Task<ActionResult<PremioEspecialDto?>> ObtenerPeleaMasRapida(int eventoId)
         {

@@ -20,11 +20,14 @@ namespace SilogisApi.Controllers
     public class AdministracionPlataformaController : ControllerBase
     {
         private readonly IAdministracionPlataformaServicio _plataformaServicio;
+        private readonly IDepuracionDatosServicio _depuracionServicio;
 
         public AdministracionPlataformaController(
-            IAdministracionPlataformaServicio plataformaServicio)
+            IAdministracionPlataformaServicio plataformaServicio,
+            IDepuracionDatosServicio depuracionServicio)
         {
             _plataformaServicio = plataformaServicio;
+            _depuracionServicio = depuracionServicio;
         }
 
         [HttpGet("resumen")]
@@ -302,6 +305,75 @@ namespace SilogisApi.Controllers
                 tamanoPagina);
 
             return Ok(bitacora);
+        }
+
+        [HttpGet("depuracion/sugerencias")]
+        public async Task<ActionResult<ResumenSugerenciasPlataformaDto>> ObtenerSugerenciasDepuracion()
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Propietario de la Plataforma." });
+            }
+
+            var sugerencias = await _depuracionServicio.ObtenerSugerenciasPlataformaAsync();
+            return Ok(sugerencias);
+        }
+
+        [HttpPost("depuracion/ejecutar")]
+        public async Task<ActionResult<ActaDepuracionDatosDto>> EjecutarDepuracionPlataforma(
+            [FromBody] PeticionEjecutarDepuracionPlataformaDto peticion)
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Propietario de la Plataforma." });
+            }
+
+            try
+            {
+                var acta = await _depuracionServicio.EjecutarDepuracionPlataformaAsync(
+                    propietario.Id,
+                    propietario.NombreUsuario,
+                    propietario.NombreCompleto,
+                    peticion);
+                return Ok(acta);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { mensaje = ex.Message });
+            }
+        }
+
+        [HttpGet("depuracion/actas")]
+        public async Task<ActionResult<List<ActaDepuracionDatosDto>>> ObtenerActasDepuracion()
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Propietario de la Plataforma." });
+            }
+
+            var actas = await _depuracionServicio.ObtenerActasPlataformaAsync();
+            return Ok(actas);
+        }
+
+        [HttpGet("depuracion/actas/{actaId:int}")]
+        public async Task<ActionResult<ActaDepuracionDatosDto>> ObtenerActaDepuracionPorId(int actaId)
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Propietario de la Plataforma." });
+            }
+
+            var acta = await _depuracionServicio.ObtenerActaPlataformaPorIdAsync(actaId);
+            if (acta is null)
+            {
+                return NotFound(new { mensaje = "El acta de depuración solicitada no existe." });
+            }
+
+            return Ok(acta);
         }
 
         private UsuarioSistema? ObtenerPropietarioAutenticado()

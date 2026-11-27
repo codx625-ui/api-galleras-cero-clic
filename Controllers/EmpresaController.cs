@@ -5,6 +5,7 @@ using SilogisApi.Atributos;
 using SilogisApi.Data;
 using SilogisApi.Filtros;
 using SilogisApi.Models;
+using SilogisApi.Services;
 
 namespace SilogisApi.Controllers
 {
@@ -14,12 +15,19 @@ namespace SilogisApi.Controllers
     {
         private static readonly Regex RegexRuc = new("^\\d{11}$", RegexOptions.Compiled);
         private static readonly Regex RegexCelular = new("^9\\d{8}$", RegexOptions.Compiled);
+        private static readonly Regex RegexCorreo = new(
+            "^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
         private readonly ApplicationDbContext _contexto;
+        private readonly IDepuracionDatosServicio _depuracionServicio;
 
-        public EmpresaController(ApplicationDbContext contexto)
+        public EmpresaController(
+            ApplicationDbContext contexto,
+            IDepuracionDatosServicio depuracionServicio)
         {
             _contexto = contexto;
+            _depuracionServicio = depuracionServicio;
         }
 
         [RolesPermitidos(RolUsuario.Duenio)]
@@ -106,9 +114,9 @@ namespace SilogisApi.Controllers
             }
 
             var correoContacto = string.IsNullOrWhiteSpace(peticion.CorreoContacto) ? null : peticion.CorreoContacto.Trim();
-            if (correoContacto is not null && correoContacto.Length > 150)
+            if (correoContacto is not null && (correoContacto.Length > 150 || !RegexCorreo.IsMatch(correoContacto)))
             {
-                return BadRequest(new { mensaje = "El correo de contacto no puede exceder los 150 caracteres." });
+                return BadRequest(new { mensaje = "Ingrese un correo de contacto válido (máximo 150 caracteres)." });
             }
 
             var empresa = await _contexto.EmpresasColiseo
@@ -134,6 +142,87 @@ namespace SilogisApi.Controllers
                 .CountAsync(u => u.Activo && u.Rol != RolUsuario.SecretarioActa);
 
             return Ok(MapearDto(empresa, totalEventos, totalUsuariosActivos));
+        }
+
+        [RolesPermitidos(RolUsuario.Duenio)]
+        [HttpGet("depuracion/previa")]
+        public async Task<ActionResult<PreviaDepuracionEmpresaDto>> ObtenerPreviaDepuracion()
+        {
+            var usuario = ObtenerUsuarioAutenticado();
+            if (usuario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Dueño para consultar la depuración." });
+            }
+
+            var previa = await _depuracionServicio.ObtenerPreviaEmpresaAsync(usuario.EmpresaId);
+            return Ok(previa);
+        }
+
+        [RolesPermitidos(RolUsuario.Duenio)]
+        [HttpPost("depuracion/ejecutar")]
+        public async Task<ActionResult<ActaDepuracionDatosDto>> EjecutarDepuracion(
+            [FromBody] PeticionEjecutarDepuracionEmpresaDto peticion)
+        {
+            var usuario = ObtenerUsuarioAutenticado();
+            if (usuario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Dueño para ejecutar el blanqueo de datos." });
+            }
+
+            try
+            {
+                var acta = await _depuracionServicio.EjecutarDepuracionEmpresaAsync(
+                    usuario.EmpresaId,
+                    usuario,
+                    peticion);
+                return Ok(acta);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { mensaje = ex.Message });
+            }
+        }
+
+        [RolesPermitidos(RolUsuario.Duenio)]
+        [HttpGet("depuracion/actas")]
+        public async Task<ActionResult<List<ActaDepuracionDatosDto>>> ObtenerActasDepuracion()
+        {
+            var usuario = ObtenerUsuarioAutenticado();
+            if (usuario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Dueño para consultar el historial de reportes." });
+            }
+
+            var actas = await _depuracionServicio.ObtenerActasEmpresaAsync(usuario.EmpresaId);
+            return Ok(actas);
+        }
+
+        [RolesPermitidos(RolUsuario.Duenio)]
+        [HttpGet("depuracion/actas/{actaId:int}")]
+        public async Task<ActionResult<ActaDepuracionDatosDto>> ObtenerActaDepuracionPorId(int actaId)
+        {
+            var usuario = ObtenerUsuarioAutenticado();
+            if (usuario is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión como Dueño para consultar el acta." });
+            }
+
+            var acta = await _depuracionServicio.ObtenerActaEmpresaPorIdAsync(usuario.EmpresaId, actaId);
+            if (acta is null)
+            {
+                return NotFound(new { mensaje = "El acta de depuración solicitada no existe." });
+            }
+
+            return Ok(acta);
+        }
+
+        private UsuarioSistema? ObtenerUsuarioAutenticado()
+        {
+            return HttpContext.Items.TryGetValue(
+                AutorizacionApiFiltro.ClaveUsuarioAutenticado,
+                out var valor)
+                ? valor as UsuarioSistema
+                : null;
         }
 
         private static EmpresaColiseoDto MapearDto(

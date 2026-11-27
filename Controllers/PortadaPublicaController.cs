@@ -56,7 +56,9 @@ namespace SilogisApi.Controllers
                 .IgnoreQueryFilters()
                 .AsNoTracking()
                 .Include(e => e.Empresa)
-                .Where(e => e.Estado != EstadoEvento.Configuracion && !e.TvPublicaRevocada)
+                .Where(e => e.VisibleEnPortada
+                    && e.Estado != EstadoEvento.Configuracion
+                    && !e.TvPublicaRevocada)
                 .Where(e => e.Empresa == null || e.Empresa.Activa)
                 .OrderBy(e =>
                     e.Estado == EstadoEvento.EnProgreso ? 0
@@ -116,7 +118,8 @@ namespace SilogisApi.Controllers
                     ev.Empresa?.Ciudad,
                     totalGalpones,
                     conteoPeleas.Total,
-                    conteoPeleas.Finalizadas);
+                    conteoPeleas.Finalizadas,
+                    incluirCodigoTv: ev.CompartirTvEnPortada);
 
                 cartelera.Add(dto);
 
@@ -166,7 +169,7 @@ namespace SilogisApi.Controllers
                         pelea.GalponAzul,
                         pelea.AnilloRojo,
                         pelea.AnilloAzul,
-                        eventoDestacadoEnVivo?.CodigoPublicoTv);
+                        eventoEnVivoEntidad.CompartirTvEnPortada ? eventoDestacadoEnVivo?.CodigoPublicoTv : null);
                 }
             }
 

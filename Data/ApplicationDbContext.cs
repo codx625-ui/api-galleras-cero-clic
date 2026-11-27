@@ -33,6 +33,7 @@ namespace SilogisApi.Data
         public DbSet<DuenioEmpresa> DueniosEmpresa { get; set; }
         public DbSet<PersonalEvento> PersonalEvento { get; set; }
         public DbSet<VentaTaquilla> VentasTaquilla { get; set; }
+        public DbSet<PagoInscripcion> PagosInscripcion { get; set; }
         public DbSet<AperturaCajaTesoreria> AperturasCajaTesoreria { get; set; }
         public DbSet<MovimientoTesoreria> MovimientosTesoreria { get; set; }
         public DbSet<CorteCajaTesoreria> CortesCajaTesoreria { get; set; }
@@ -55,6 +56,9 @@ namespace SilogisApi.Data
 
         // Módulo de Acceso Rápido por Dispositivo (sesión rápida sin contraseñas en cliente)
         public DbSet<AccesoRapidoDispositivo> AccesosRapidosDispositivo { get; set; }
+
+        // Módulo de Blanqueo y Retención de Datos (Actas de depuración)
+        public DbSet<ActaDepuracionDatos> ActasDepuracionDatos { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -206,6 +210,53 @@ namespace SilogisApi.Data
 
             modelBuilder.Entity<VentaTaquilla>()
                 .HasIndex(v => new { v.EventoId, v.FechaVenta });
+
+            // Configuracion de PagoInscripcion
+            modelBuilder.Entity<PagoInscripcion>()
+                .Property(p => p.TarifaUnitariaSoles)
+                .HasPrecision(12, 2);
+
+            modelBuilder.Entity<PagoInscripcion>()
+                .Property(p => p.TotalSoles)
+                .HasPrecision(12, 2);
+
+            modelBuilder.Entity<PagoInscripcion>()
+                .HasOne(p => p.Empresa)
+                .WithMany()
+                .HasForeignKey(p => p.EmpresaId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<PagoInscripcion>()
+                .HasOne(p => p.Evento)
+                .WithMany()
+                .HasForeignKey(p => p.EventoId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            modelBuilder.Entity<PagoInscripcion>()
+                .HasOne(p => p.Galpon)
+                .WithMany()
+                .HasForeignKey(p => p.GalponId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<PagoInscripcion>()
+                .HasOne(p => p.UsuarioCobrador)
+                .WithMany()
+                .HasForeignKey(p => p.UsuarioCobradorId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            modelBuilder.Entity<PagoInscripcion>()
+                .HasIndex(p => new { p.EmpresaId, p.EventoId });
+
+            modelBuilder.Entity<PagoInscripcion>()
+                .HasIndex(p => new { p.EventoId, p.GalponId });
+
+            modelBuilder.Entity<PagoInscripcion>()
+                .HasIndex(p => new { p.EventoId, p.FechaPago });
+
+            modelBuilder.Entity<PagoInscripcion>()
+                .HasIndex(p => new { p.EventoId, p.ClaveIdempotencia })
+                .IsUnique()
+                .HasFilter("\"ClaveIdempotencia\" IS NOT NULL");
 
             modelBuilder.Entity<AperturaCajaTesoreria>()
                 .Property(a => a.FondoInicialEfectivoSoles)
@@ -963,6 +1014,7 @@ namespace SilogisApi.Data
             modelBuilder.Entity<PeleaCombate>().HasQueryFilter(p => EmpresaActualId == null || p.EmpresaId == EmpresaActualId);
             modelBuilder.Entity<DictamenPelea>().HasQueryFilter(d => EmpresaActualId == null || d.EmpresaId == EmpresaActualId);
             modelBuilder.Entity<VentaTaquilla>().HasQueryFilter(v => EmpresaActualId == null || v.EmpresaId == EmpresaActualId);
+            modelBuilder.Entity<PagoInscripcion>().HasQueryFilter(p => EmpresaActualId == null || p.EmpresaId == EmpresaActualId);
             modelBuilder.Entity<AperturaCajaTesoreria>().HasQueryFilter(a => EmpresaActualId == null || a.EmpresaId == EmpresaActualId);
             modelBuilder.Entity<MovimientoTesoreria>().HasQueryFilter(m => EmpresaActualId == null || m.EmpresaId == EmpresaActualId);
             modelBuilder.Entity<CorteCajaTesoreria>().HasQueryFilter(c => EmpresaActualId == null || c.EmpresaId == EmpresaActualId);
@@ -982,6 +1034,10 @@ namespace SilogisApi.Data
 
             modelBuilder.Entity<InvitacionPersonal>()
                 .HasIndex(i => new { i.Estado, i.FechaExpiracion });
+
+            modelBuilder.Entity<InvitacionPersonal>()
+                .HasIndex(i => i.TokenIndiceSha256)
+                .HasFilter("\"TokenIndiceSha256\" IS NOT NULL");
 
             modelBuilder.Entity<InvitacionPersonal>()
                 .HasOne(i => i.UsuarioSistema)
@@ -1042,7 +1098,36 @@ namespace SilogisApi.Data
                 .HasOne(b => b.UsuarioAfectado)
                 .WithMany()
                 .HasForeignKey(b => b.UsuarioAfectadoId)
-                .OnDelete(DeleteBehavior.Restrict);
+                .OnDelete(DeleteBehavior.SetNull);
+
+            // Configuración de ActaDepuracionDatos
+            modelBuilder.Entity<ActaDepuracionDatos>()
+                .HasIndex(a => a.CodigoActa)
+                .IsUnique();
+
+            modelBuilder.Entity<ActaDepuracionDatos>()
+                .HasIndex(a => new { a.EmpresaId, a.FechaEjecucionUtc });
+
+            modelBuilder.Entity<ActaDepuracionDatos>()
+                .HasIndex(a => new { a.Ambito, a.FechaEjecucionUtc });
+
+            modelBuilder.Entity<ActaDepuracionDatos>()
+                .Property(a => a.TotalTaquillaEliminadaSoles)
+                .HasPrecision(18, 2);
+
+            modelBuilder.Entity<ActaDepuracionDatos>()
+                .Property(a => a.TotalComisionesEliminadasSoles)
+                .HasPrecision(18, 2);
+
+            modelBuilder.Entity<ActaDepuracionDatos>()
+                .Property(a => a.TotalMovimientosNetoSoles)
+                .HasPrecision(18, 2);
+
+            modelBuilder.Entity<ActaDepuracionDatos>()
+                .HasOne(a => a.Empresa)
+                .WithMany()
+                .HasForeignKey(a => a.EmpresaId)
+                .OnDelete(DeleteBehavior.SetNull);
 
             // Configuración de AccesoRapidoDispositivo
             modelBuilder.Entity<AccesoRapidoDispositivo>()

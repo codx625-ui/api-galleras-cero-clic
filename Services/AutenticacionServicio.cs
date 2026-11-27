@@ -126,7 +126,7 @@ namespace SilogisApi.Services
             string? dispositivoId = null,
             string? etiquetaDispositivo = null)
         {
-            if (string.IsNullOrWhiteSpace(nombreUsuario) || string.IsNullOrEmpty(clave))
+            if (string.IsNullOrWhiteSpace(nombreUsuario) || string.IsNullOrEmpty(clave) || clave.Length > 128)
             {
                 return null;
             }
@@ -326,6 +326,16 @@ namespace SilogisApi.Services
                 throw new InvalidOperationException("Usa el botón Cerrar sesión para cerrar tu propia sesión.");
             }
 
+            var usuarioActual = await _contexto.UsuariosSistema
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(u => u.Id == usuarioIdActual && u.EmpresaId == empresaId);
+
+            if (usuarioActual is null || (usuario.Rol == RolUsuario.Duenio && usuarioActual.Rol != RolUsuario.Duenio))
+            {
+                throw new InvalidOperationException("Solo otro Dueño puede cerrar las sesiones del Dueño de la empresa.");
+            }
+
             var versionAnterior = usuario.VersionSesion;
             usuario.VersionSesion = Math.Max(1, usuario.VersionSesion) + 1;
             usuario.DispositivoSesionActivaId = null;
@@ -395,16 +405,31 @@ namespace SilogisApi.Services
 
             var usuario = await _contexto.UsuariosSistema
                 .IgnoreQueryFilters()
+                .Include(u => u.Empresa)
                 .AsNoTracking()
                 .FirstOrDefaultAsync(u =>
                     u.Id == usuarioId
                     && u.EmpresaId == empresaId
                     && u.Activo
-                    && !u.SuspendidoPorPlataforma);
+                    && !u.SuspendidoPorPlataforma
+                    && u.Empresa != null
+                    && u.Empresa.Activa);
 
             if (usuario is null)
             {
                 throw new InvalidOperationException("No se encontró una cuenta activa para guardar el acceso rápido.");
+            }
+
+            if (usuario.Rol != RolUsuario.Duenio)
+            {
+                var puestosCongelados = SilogisApi.Controllers.GobiernoController
+                    .ParsearPuestosCongelados(usuario.Empresa?.PuestosCongeladosJson);
+                if (puestosCongelados.Contains(usuario.Rol))
+                {
+                    var nombrePuesto = JerarquiaRoles.ObtenerEtiquetaRol(usuario.Rol);
+                    throw new InvalidOperationException(
+                        $"El puesto {nombrePuesto} se encuentra congelado y no puede habilitar acceso rápido.");
+                }
             }
 
             var anterioresUsuario = await _contexto.AccesosRapidosDispositivo
@@ -618,8 +643,14 @@ namespace SilogisApi.Services
                 throw new UnauthorizedAccessException("El token de Clerk no contiene el identificador del usuario.");
             }
 
-            var correoVerificadoJwt = NormalizarCorreo(
+            var emailVerificadoClaim = ObtenerValorClaim(principal, "email_verified");
+            var correoCandidatoJwt = NormalizarCorreo(
                 ObtenerValorClaim(principal, "email", ClaimTypes.Email, "primary_email_address"));
+            var correoVerificadoJwt = !string.Equals(emailVerificadoClaim, "false", StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(emailVerificadoClaim, "true", StringComparison.OrdinalIgnoreCase)
+                    || string.IsNullOrWhiteSpace(emailVerificadoClaim))
+                ? correoCandidatoJwt
+                : null;
             var nombreJwt = ObtenerValorClaim(principal, "name", "full_name", ClaimTypes.Name);
             var fotoJwt = NormalizarUrlFoto(ObtenerValorClaim(principal, "picture", "image_url"));
 
@@ -627,9 +658,22 @@ namespace SilogisApi.Services
             // Si falta correo verificado o nombre/foto en el token, consultamos Clerk Backend API (cacheada)
             // para identificar con certeza invitaciones pendientes y evitar crear empresas duplicadas.
             PerfilUsuarioClerkApi? perfilClerkApi = null;
-            if (correoVerificadoJwt is null || string.IsNullOrWhiteSpace(nombreJwt) || fotoJwt is null)
+            if (correoVerificadoJwt is null
+                || !string.Equals(emailVerificadoClaim, "true", StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(nombreJwt)
+                || fotoJwt is null)
             {
                 perfilClerkApi = await ConsultarPerfilUsuarioClerkApiAsync(clerkId);
+            }
+
+            if (!string.Equals(emailVerificadoClaim, "true", StringComparison.OrdinalIgnoreCase)
+                && perfilClerkApi is not null)
+            {
+                // Si la API de Clerk está disponible y el claim email_verified no venía explícito en true,
+                // se confía únicamente en los correos con verificación confirmada por Clerk API.
+                correoVerificadoJwt = string.Equals(correoVerificadoJwt, perfilClerkApi.CorreoVerificado, StringComparison.OrdinalIgnoreCase)
+                    ? correoVerificadoJwt
+                    : null;
             }
 
             var correoVerificadoToken = correoVerificadoJwt ?? perfilClerkApi?.CorreoVerificado;
@@ -1288,6 +1332,7 @@ namespace SilogisApi.Services
                 CorreoDestino = nuevoUsuario.CorreoElectronico!,
                 TokenHash = tokenHash,
                 TokenSalt = tokenSalt,
+                TokenIndiceSha256 = CalcularHashSha256(tokenPlano),
                 Estado = EstadoInvitacion.Pendiente.ToString(),
                 IntentosEnvio = 1,
                 FechaCreacion = ahoraOffsetUtc,
@@ -1644,6 +1689,7 @@ namespace SilogisApi.Services
                 CorreoDestino = usuario.CorreoElectronico,
                 TokenHash = tokenHash,
                 TokenSalt = tokenSalt,
+                TokenIndiceSha256 = CalcularHashSha256(tokenPlano),
                 Estado = EstadoInvitacion.Pendiente.ToString(),
                 IntentosEnvio = 1,
                 FechaCreacion = DateTimeOffset.UtcNow,
@@ -1745,9 +1791,9 @@ namespace SilogisApi.Services
                 throw new InvalidOperationException("El token de invitación es requerido.");
             }
 
-            if (string.IsNullOrWhiteSpace(peticion.NuevaClave) || peticion.NuevaClave.Length < 6)
+            if (string.IsNullOrWhiteSpace(peticion.NuevaClave) || peticion.NuevaClave.Length < 6 || peticion.NuevaClave.Length > 128)
             {
-                throw new InvalidOperationException("La nueva contraseña debe tener al menos 6 caracteres.");
+                throw new InvalidOperationException("La nueva contraseña debe tener entre 6 y 128 caracteres.");
             }
 
             var invitacionCoincidente = await BuscarInvitacionPorTokenAsync(peticion.Token);
@@ -2082,9 +2128,9 @@ namespace SilogisApi.Services
                 throw new InvalidOperationException("La contraseña actual ingresada es incorrecta.");
             }
 
-            if (string.IsNullOrWhiteSpace(peticion.NuevaClave) || peticion.NuevaClave.Length < 6)
+            if (string.IsNullOrWhiteSpace(peticion.NuevaClave) || peticion.NuevaClave.Length < 6 || peticion.NuevaClave.Length > 128)
             {
-                throw new InvalidOperationException("La nueva contraseña debe tener al menos 6 caracteres.");
+                throw new InvalidOperationException("La nueva contraseña debe tener entre 6 y 128 caracteres.");
             }
 
             if (peticion.ClaveActual == peticion.NuevaClave)
@@ -2189,9 +2235,15 @@ namespace SilogisApi.Services
                 throw new InvalidOperationException("Completa el usuario y el código de recuperación.");
             }
 
-            if (string.IsNullOrWhiteSpace(peticion.NuevaClave) || peticion.NuevaClave.Length < 6)
+            var claveBloqueoRec = $"recuperacion-fallida:{identificador}";
+            if (_memoria.TryGetValue(claveBloqueoRec, out int intentosFallidosRec) && intentosFallidosRec >= 5)
             {
-                throw new InvalidOperationException("La nueva contraseña debe tener al menos 6 caracteres.");
+                throw new InvalidOperationException("Demasiados intentos fallidos de recuperación. Espera 15 minutos antes de volver a intentar.");
+            }
+
+            if (string.IsNullOrWhiteSpace(peticion.NuevaClave) || peticion.NuevaClave.Length < 6 || peticion.NuevaClave.Length > 128)
+            {
+                throw new InvalidOperationException("La nueva contraseña debe tener entre 6 y 128 caracteres.");
             }
 
             var ahoraUtc = DateTime.UtcNow;
@@ -2200,6 +2252,7 @@ namespace SilogisApi.Services
                 .Include(u => u.Empresa)
                 .Where(u =>
                     u.Activo
+                    && !u.SuspendidoPorPlataforma
                     && u.Rol == RolUsuario.Duenio
                     && u.Empresa != null
                     && u.Empresa.Activa
@@ -2224,8 +2277,11 @@ namespace SilogisApi.Services
 
             if (coincidencias.Count != 1)
             {
+                _memoria.Set(claveBloqueoRec, intentosFallidosRec + 1, TimeSpan.FromMinutes(15));
                 throw new InvalidOperationException("Los datos de recuperación no son válidos o el código expiró.");
             }
+
+            _memoria.Remove(claveBloqueoRec);
 
             var usuario = coincidencias[0];
 
@@ -2480,7 +2536,14 @@ namespace SilogisApi.Services
             }
             else
             {
-                objetivo.ClerkUsuarioId = clerkId;
+                if (!string.IsNullOrWhiteSpace(objetivo.ClerkUsuarioId)
+                    && !string.Equals(objetivo.ClerkUsuarioId, clerkId, StringComparison.Ordinal))
+                {
+                    throw new UnauthorizedAccessException(
+                        "La cuenta de propietario ya se encuentra vinculada a otra identidad de Clerk.");
+                }
+
+                objetivo.ClerkUsuarioId ??= clerkId;
                 objetivo.CorreoElectronico ??= correoVerificado;
                 objetivo.FotoPerfilUrl = fotoUrl ?? objetivo.FotoPerfilUrl;
                 objetivo.ProveedorAutenticacion = "Clerk";
@@ -2986,7 +3049,9 @@ namespace SilogisApi.Services
             var claves = await ObtenerClavesJwksClerkAsync(emisorEfectivo, forzarRecarga: false);
             try
             {
-                return ValidarJwtConClaves(manejadorJwt, tokenClerk, emisorEfectivo, audienciaConfigurada, claves);
+                var principalValidado = ValidarJwtConClaves(manejadorJwt, tokenClerk, emisorEfectivo, audienciaConfigurada, claves);
+                ValidarParteAutorizadaClerk(principalValidado, audienciaConfigurada);
+                return principalValidado;
             }
             catch (Exception ex) when (ex is SecurityTokenInvalidSignatureException or SecurityTokenSignatureKeyNotFoundException)
             {
@@ -2994,7 +3059,9 @@ namespace SilogisApi.Services
                 var clavesFrescas = await ObtenerClavesJwksClerkAsync(emisorEfectivo, forzarRecarga: true);
                 try
                 {
-                    return ValidarJwtConClaves(manejadorJwt, tokenClerk, emisorEfectivo, audienciaConfigurada, clavesFrescas);
+                    var principalValidado = ValidarJwtConClaves(manejadorJwt, tokenClerk, emisorEfectivo, audienciaConfigurada, clavesFrescas);
+                    ValidarParteAutorizadaClerk(principalValidado, audienciaConfigurada);
+                    return principalValidado;
                 }
                 catch (SecurityTokenException)
                 {
@@ -3029,6 +3096,46 @@ namespace SilogisApi.Services
             return manejadorJwt.ValidateToken(tokenClerk, parametros, out _);
         }
 
+        private void ValidarParteAutorizadaClerk(ClaimsPrincipal principal, string? audienciaConfigurada)
+        {
+            if (_entorno.IsDevelopment() || !string.IsNullOrWhiteSpace(audienciaConfigurada))
+            {
+                return;
+            }
+
+            var permitidos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var urlFrontend = NormalizarOpcional(_configuracion["Aplicacion:UrlFrontend"]);
+            if (urlFrontend is not null && Uri.TryCreate(urlFrontend, UriKind.Absolute, out var uriFront))
+            {
+                permitidos.Add(uriFront.GetLeftPart(UriPartial.Authority));
+            }
+
+            var origenesCors = _configuracion.GetSection("Seguridad:OrigenesPermitidosCors").Get<string[]>() ?? [];
+            foreach (var origen in origenesCors)
+            {
+                if (!string.IsNullOrWhiteSpace(origen) && Uri.TryCreate(origen.Trim(), UriKind.Absolute, out var uriOrigen))
+                {
+                    permitidos.Add(uriOrigen.GetLeftPart(UriPartial.Authority));
+                }
+            }
+
+            var azp = NormalizarOpcional(ObtenerValorClaim(principal, "azp"));
+            if (permitidos.Count > 0 && azp is not null)
+            {
+                var azpAuthority = Uri.TryCreate(azp, UriKind.Absolute, out var uriAzp)
+                    ? uriAzp.GetLeftPart(UriPartial.Authority)
+                    : azp.TrimEnd('/');
+                if (!permitidos.Contains(azpAuthority))
+                {
+                    throw new UnauthorizedAccessException("El token de Clerk no fue emitido para esta aplicación.");
+                }
+            }
+            else if (string.IsNullOrWhiteSpace(audienciaConfigurada) && azp is null)
+            {
+                throw new UnauthorizedAccessException("La sesión de Google / Clerk no corresponde a un origen autorizado.");
+            }
+        }
+
         private string ResolverEmisorClerkValido(string? emisorToken)
         {
             var emisorConfigurado = NormalizarOpcional(_configuracion["Clerk:DominioEmisor"])?.TrimEnd('/');
@@ -3036,14 +3143,14 @@ namespace SilogisApi.Services
             {
                 if (!Uri.TryCreate(emisorConfigurado, UriKind.Absolute, out var uriConfig) || uriConfig.Scheme != Uri.UriSchemeHttps)
                 {
-                    throw new InvalidOperationException("La configuración Clerk:DominioEmisor debe ser una URL HTTPS válida.");
+                    throw new InvalidOperationException("La integración con Google / Clerk no está configurada correctamente.");
                 }
                 return emisorConfigurado;
             }
 
             if (!_entorno.IsDevelopment())
             {
-                throw new InvalidOperationException("Configure Clerk:DominioEmisor en producción antes de aceptar sesiones de Clerk.");
+                throw new InvalidOperationException("El inicio de sesión con Google / Clerk no está habilitado en este entorno.");
             }
 
             var emisorLimpio = NormalizarOpcional(emisorToken)?.TrimEnd('/');
@@ -3051,7 +3158,7 @@ namespace SilogisApi.Services
                 || !Uri.TryCreate(emisorLimpio, UriKind.Absolute, out var uriToken)
                 || uriToken.Scheme != Uri.UriSchemeHttps)
             {
-                throw new UnauthorizedAccessException("El emisor del token de Clerk no es válido.");
+                throw new UnauthorizedAccessException("El emisor de sesión no es válido.");
             }
 
             var host = uriToken.Host.ToLowerInvariant();
@@ -3060,8 +3167,7 @@ namespace SilogisApi.Services
 
             if (!esDominioClerkDesarrollo)
             {
-                throw new UnauthorizedAccessException(
-                    "El emisor del token no pertenece a un dominio estándar de Clerk. Configure Clerk:DominioEmisor si usa dominio personalizado.");
+                throw new UnauthorizedAccessException("El emisor de sesión no pertenece a un dominio de autenticación permitido.");
             }
 
             return emisorLimpio;
@@ -3278,13 +3384,23 @@ namespace SilogisApi.Services
             }
         }
 
-        private static string ObtenerClaveCacheUsuario(int empresaId, int usuarioId, string nombreUsuario, int versionSesion)
+        public void InvalidarCacheSesionUsuario(int empresaId, int usuarioId, string nombreUsuario, int versionSesion)
+        {
+            _memoria.Remove(ObtenerClaveCacheUsuario(empresaId, usuarioId, nombreUsuario, versionSesion));
+        }
+
+        public static string ObtenerClaveCacheUsuario(int empresaId, int usuarioId, string nombreUsuario, int versionSesion)
         {
             return $"sesion-usuario:{empresaId}:{usuarioId}:{nombreUsuario}:v{versionSesion}";
         }
 
         private const string PrefijoHashPbkdf2 = "pbkdf2$";
         private const int IteracionesPbkdf2 = 100_000;
+
+        public static void CrearHashClaveSeguro(string clave, out string claveHash, out string claveSalt)
+        {
+            CrearHashClave(clave, out claveHash, out claveSalt);
+        }
 
         private static void CrearHashClave(string clave, out string claveHash, out string claveSalt)
         {
@@ -3337,25 +3453,51 @@ namespace SilogisApi.Services
 
         private async Task<InvitacionPersonal?> BuscarInvitacionPorTokenAsync(string? token)
         {
-            if (string.IsNullOrWhiteSpace(token))
+            if (string.IsNullOrWhiteSpace(token) || token.Length > 256)
             {
                 return null;
             }
 
-            var invitacionesCandidatas = await _contexto.InvitacionesPersonal
+            var limpio = token.Trim();
+            var indiceSha = CalcularHashSha256(limpio);
+            var ahoraUtc = DateTimeOffset.UtcNow;
+
+            var porIndice = await _contexto.InvitacionesPersonal
                 .IgnoreQueryFilters()
                 .Include(i => i.UsuarioSistema)
                 .Include(i => i.Empresa)
                 .Include(i => i.Evento)
                 .Where(i =>
-                    i.Estado == EstadoInvitacion.Pendiente.ToString()
-                    || i.Estado == EstadoInvitacion.Enviada.ToString())
+                    i.TokenIndiceSha256 == indiceSha
+                    && i.FechaExpiracion >= ahoraUtc
+                    && (i.Estado == EstadoInvitacion.Pendiente.ToString()
+                        || i.Estado == EstadoInvitacion.Enviada.ToString()))
                 .OrderByDescending(i => i.Id)
+                .FirstOrDefaultAsync();
+
+            if (porIndice is not null && VerificarClave(limpio, porIndice.TokenHash, porIndice.TokenSalt))
+            {
+                return porIndice;
+            }
+
+            // Respaldo acotado únicamente para invitaciones heredadas sin índice SHA-256
+            var invitacionesLegado = await _contexto.InvitacionesPersonal
+                .IgnoreQueryFilters()
+                .Include(i => i.UsuarioSistema)
+                .Include(i => i.Empresa)
+                .Include(i => i.Evento)
+                .Where(i =>
+                    i.TokenIndiceSha256 == null
+                    && i.FechaExpiracion >= ahoraUtc
+                    && (i.Estado == EstadoInvitacion.Pendiente.ToString()
+                        || i.Estado == EstadoInvitacion.Enviada.ToString()))
+                .OrderByDescending(i => i.Id)
+                .Take(25)
                 .ToListAsync();
 
-            foreach (var candidata in invitacionesCandidatas)
+            foreach (var candidata in invitacionesLegado)
             {
-                if (VerificarClave(token, candidata.TokenHash, candidata.TokenSalt))
+                if (VerificarClave(limpio, candidata.TokenHash, candidata.TokenSalt))
                 {
                     return candidata;
                 }

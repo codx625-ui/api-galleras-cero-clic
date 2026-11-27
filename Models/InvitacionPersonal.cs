@@ -47,6 +47,12 @@ namespace SilogisApi.Models
         [Required]
         public string TokenSalt { get; set; } = string.Empty;
 
+        /// <summary>
+        /// Hash SHA-256 indexado para búsqueda en O(1) sin ejecutar PBKDF2 sobre invitaciones ajenas.
+        /// </summary>
+        [StringLength(64)]
+        public string? TokenIndiceSha256 { get; set; }
+
         [Required]
         [MaxLength(20)]
         public string Estado { get; set; } = EstadoInvitacion.Pendiente.ToString();

@@ -156,6 +156,7 @@ namespace SilogisApi.Controllers
             }
         }
 
+        [EnableRateLimiting("acceso-rapido")]
         [HttpPost("acceso-rapido/revocar")]
         public async Task<IActionResult> RevocarAccesoRapido(
             [FromBody] PeticionRevocarAccesoRapidoDto peticion)

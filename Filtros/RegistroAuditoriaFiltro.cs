@@ -135,7 +135,7 @@ namespace SilogisApi.Filtros
             return nombreControlador switch
             {
                 "Taquilla" => RolUsuario.Taquilla,
-                "Galpones" or "Gallos" => RolUsuario.MesaInscripcionBalanza,
+                "Galpones" or "Gallos" or "PagosInscripcion" => RolUsuario.MesaInscripcionBalanza,
                 "Cotejo" => RolUsuario.OperadorEmparejamientosPactos,
                 "Peleas" when nombreAccion is "ActualizarReloj" or "RegistrarDictamen" => RolUsuario.JuezPelea,
                 "Peleas" => RolUsuario.OperadorEmparejamientosPactos,

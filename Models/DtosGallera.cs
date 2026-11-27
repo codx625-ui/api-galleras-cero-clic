@@ -1,20 +1,31 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace SilogisApi.Models
 {
     public class PeticionCrearEventoDto
     {
+        [Required]
+        [StringLength(150, MinimumLength = 3)]
         public string Nombre { get; set; } = string.Empty;
         public DateTimeOffset Fecha { get; set; } = DateTimeOffset.UtcNow;
+        [StringLength(200)]
         public string? Ubicacion { get; set; }
+        [Range(1, 10)]
         public int PuntosVictoria { get; set; } = 3;
+        [Range(0, 5)]
         public int PuntosEmpate { get; set; } = 1;
+        [Range(0, 5)]
         public int PuntosDerrota { get; set; } = 0;
+        [Range(60, 3600)]
         public int TiempoLimiteSegundos { get; set; } = 600;
+        [Range(1, 500)]
         public decimal ToleranciaPesoGramos { get; set; } = 20m;
+        [Range(0, 100000)]
         public decimal TarifaInscripcionSoles { get; set; } = 100m;
+        [Range(0.01, 10000)]
         public decimal PrecioEntradaTaquillaSoles { get; set; } = 20m;
         [Range(0, 10000)]
         public decimal PrecioEntradaNinoSoles { get; set; }
@@ -25,7 +36,7 @@ namespace SilogisApi.Models
         public decimal PrecioEntradaBalconSoles { get; set; } = 0m;
         public decimal PorcentajeComisionApuesta { get; set; } = 10m;
         public decimal PorcentajeComisionEmpate { get; set; } = 5m;
-        public decimal PorcentajePozoPremios { get; set; } = 70m;
+        public decimal PorcentajePozoPremios { get; set; } = 50m;
         [Range(300, 600)]
         public int DuracionVentanaApuestasSegundos { get; set; } = 300;
         public bool AbrirVentanaApuestasAlIniciar { get; set; } = true;
@@ -38,25 +49,113 @@ namespace SilogisApi.Models
 
     public class PeticionGalloInicialDto
     {
+        [Required]
+        [StringLength(30)]
         public string NumeroAnillo { get; set; } = string.Empty;
+        [Range(100, 10000)]
         public decimal PesoGramos { get; set; }
+        [Required]
+        [StringLength(50)]
         public string ColorPluma { get; set; } = "Giro";
+        [Required]
+        [StringLength(50)]
         public string TipoArma { get; set; } = "Carey";
         public EstadoSanitarioGallo EstadoSanitario { get; set; } = EstadoSanitarioGallo.Aprobado;
+        [StringLength(200)]
         public string? MotivoObservacion { get; set; }
+    }
+
+    public class PeticionPagoInicialInscripcionDto
+    {
+        [Range(1, 8)]
+        public int CantidadGallos { get; set; } = 1;
+        [Required]
+        [StringLength(50)]
+        public string MetodoPago { get; set; } = "Efectivo";
+        [StringLength(80)]
+        public string? NumeroComprobante { get; set; }
+        [StringLength(300)]
+        public string? Observaciones { get; set; }
+        [StringLength(80)]
+        public string? ClaveIdempotencia { get; set; }
     }
 
     public class PeticionRegistrarGalponDto
     {
+        [Range(1, int.MaxValue)]
         public int EventoId { get; set; }
+        [Required]
+        [StringLength(100)]
+        public string NombreGalpon { get; set; } = string.Empty;
+        [Required]
+        [StringLength(100)]
+        public string NombreDuenio { get; set; } = string.Empty;
+        [StringLength(20)]
+        public string? DocumentoIdentidad { get; set; }
+        [StringLength(20)]
+        public string? Telefono { get; set; }
+        [StringLength(100)]
+        public string Ciudad { get; set; } = "Lima";
+        [StringLength(50)]
+        public string Pais { get; set; } = "Perú";
+        [StringLength(500000)]
+        public string? FotoUrl { get; set; }
+        public List<PeticionGalloInicialDto> GallosIniciales { get; set; } = new();
+        public PeticionPagoInicialInscripcionDto? PagoInicial { get; set; }
+    }
+
+    public class PeticionRegistrarPagoInscripcionDto
+    {
+        [Range(1, int.MaxValue)]
+        public int EventoId { get; set; }
+        [Range(1, int.MaxValue)]
+        public int GalponId { get; set; }
+        [Range(1, 8)]
+        public int CantidadGallos { get; set; } = 1;
+        [Required]
+        [StringLength(50)]
+        public string MetodoPago { get; set; } = "Efectivo";
+        [StringLength(80)]
+        public string? NumeroComprobante { get; set; }
+        [StringLength(300)]
+        public string? Observaciones { get; set; }
+        [StringLength(80)]
+        public string? ClaveIdempotencia { get; set; }
+    }
+
+    public class PagoInscripcionDto
+    {
+        public int Id { get; set; }
+        public int EventoId { get; set; }
+        public int GalponId { get; set; }
+        public string CodigoTicket { get; set; } = string.Empty;
+        public int CantidadGallos { get; set; }
+        public decimal TarifaUnitariaSoles { get; set; }
+        public decimal TotalSoles { get; set; }
+        public string MetodoPago { get; set; } = "Efectivo";
+        public string? NumeroComprobante { get; set; }
+        public string NombrePagador { get; set; } = string.Empty;
+        public string? Observaciones { get; set; }
+        public DateTimeOffset FechaPago { get; set; }
+        public string NombreUsuarioCobrador { get; set; } = string.Empty;
         public string NombreGalpon { get; set; } = string.Empty;
         public string NombreDuenio { get; set; } = string.Empty;
         public string? DocumentoIdentidad { get; set; }
         public string? Telefono { get; set; }
-        public string Ciudad { get; set; } = "Lima";
+        public string Ciudad { get; set; } = string.Empty;
         public string Pais { get; set; } = "Perú";
-        public string? FotoUrl { get; set; }
-        public List<PeticionGalloInicialDto> GallosIniciales { get; set; } = new();
+        public List<string> AnillosGallos { get; set; } = new();
+    }
+
+    public class ResumenPagosInscripcionDto
+    {
+        public int EventoId { get; set; }
+        public decimal TarifaInscripcionSoles { get; set; }
+        public int TotalPagos { get; set; }
+        public int TotalGallosPagados { get; set; }
+        public decimal TotalRecaudadoSoles { get; set; }
+        public Dictionary<string, decimal> RecaudacionPorMetodo { get; set; } = new();
+        public List<PagoInscripcionDto> Pagos { get; set; } = new();
     }
 
     public class PeticionCambiarSuspensionGalponDto
@@ -68,30 +167,50 @@ namespace SilogisApi.Models
 
     public class PeticionRegistrarGalloDto
     {
+        [Range(1, int.MaxValue)]
         public int EventoId { get; set; }
+        [Range(1, int.MaxValue)]
         public int GalponId { get; set; }
+        [Required]
+        [StringLength(30)]
         public string NumeroAnillo { get; set; } = string.Empty;
+        [Range(100, 10000)]
         public decimal PesoGramos { get; set; }
+        [Required]
+        [StringLength(50)]
         public string ColorPluma { get; set; } = "Giro";
+        [Required]
+        [StringLength(50)]
         public string TipoArma { get; set; } = "Carey";
         public EstadoSanitarioGallo EstadoSanitario { get; set; } = EstadoSanitarioGallo.Aprobado;
+        [StringLength(200)]
         public string? MotivoObservacion { get; set; }
     }
 
     public class PeticionPactoManualDto
     {
+        [Range(1, int.MaxValue)]
         public int EventoId { get; set; }
+        [Range(1, int.MaxValue)]
         public int GalloRojoId { get; set; }
+        [Range(1, int.MaxValue)]
         public int GalloAzulId { get; set; }
+        [StringLength(200)]
         public string? ObservacionPacto { get; set; }
     }
 
     public class PeticionPactoLibreDto
     {
+        [Range(1, int.MaxValue)]
         public int EventoId { get; set; }
+        [Range(1, int.MaxValue)]
         public int GalloRojoId { get; set; }
+        [Range(1, int.MaxValue)]
         public int GalloAzulId { get; set; }
+        [Required]
+        [StringLength(200)]
         public string MotivoPactoLibre { get; set; } = string.Empty;
+        [Range(0, 1000000)]
         public decimal? MontoApuestaPactadaSoles { get; set; }
     }
 
@@ -228,6 +347,8 @@ namespace SilogisApi.Models
         public string NombreUsuarioResponsable { get; set; } = string.Empty;
         public string? RolResponsable { get; set; }
         public DateTimeOffset FechaRegistro { get; set; }
+
+        [JsonIgnore]
         public string? ClaveIdempotencia { get; set; }
         public string? MotivoAjuste { get; set; }
         public bool Anulado { get; set; }
@@ -269,6 +390,7 @@ namespace SilogisApi.Models
 
     public class PeticionAbrirCajaTesoreriaDto
     {
+        [Range(0, 1000000)]
         public decimal FondoInicialEfectivoSoles { get; set; }
 
         [System.ComponentModel.DataAnnotations.StringLength(300)]
@@ -580,10 +702,17 @@ namespace SilogisApi.Models
     // ==========================================
     public class PeticionLoginDto
     {
+        [StringLength(30)]
         public string? CodigoColiseo { get; set; }
+        [Required]
+        [StringLength(150)]
         public string NombreUsuario { get; set; } = string.Empty;
+        [Required]
+        [StringLength(128)]
         public string Clave { get; set; } = string.Empty;
+        [StringLength(64)]
         public string? DispositivoId { get; set; }
+        [StringLength(120)]
         public string? EtiquetaDispositivo { get; set; }
     }
 
@@ -639,15 +768,23 @@ namespace SilogisApi.Models
 
     public class PeticionCrearUsuarioDto
     {
+        [StringLength(50)]
         public string NombreUsuario { get; set; } = string.Empty;
+        [Required]
+        [StringLength(120)]
         public string NombreCompleto { get; set; } = string.Empty;
         // La clave es opcional cuando se activa EnviarInvitacionCorreo:
-        // el galponjador define su propia clave desde el enlace de activación.
+        // el trabajador define su propia clave desde el enlace de activación.
+        [StringLength(128)]
         public string Clave { get; set; } = string.Empty;
         public RolUsuario Rol { get; set; } = RolUsuario.JuezPelea;
         public int? EventoId { get; set; }
+        [StringLength(20)]
         public string? DocumentoIdentidad { get; set; }
+        [StringLength(20)]
         public string? Telefono { get; set; }
+        [EmailAddress]
+        [StringLength(150)]
         public string? CorreoElectronico { get; set; }
         // Cuando es true el backend envía correo de invitación con enlace seguro
         public bool EnviarInvitacionCorreo { get; set; }
@@ -655,16 +792,24 @@ namespace SilogisApi.Models
 
     public class PeticionActualizarUsuarioDto
     {
+        [Required]
+        [StringLength(120)]
         public string NombreCompleto { get; set; } = string.Empty;
         public RolUsuario Rol { get; set; }
         public int? EventoId { get; set; }
+        [StringLength(20)]
         public string? DocumentoIdentidad { get; set; }
+        [StringLength(20)]
         public string? Telefono { get; set; }
+        [EmailAddress]
+        [StringLength(150)]
         public string? CorreoElectronico { get; set; }
     }
 
     public class PeticionCambiarClaveUsuarioDto
     {
+        [Required]
+        [StringLength(128, MinimumLength = 6)]
         public string NuevaClave { get; set; } = string.Empty;
     }
 
@@ -723,13 +868,16 @@ namespace SilogisApi.Models
     public class PeticionAceptarInvitacionDto
     {
         [System.ComponentModel.DataAnnotations.Required]
+        [System.ComponentModel.DataAnnotations.StringLength(256)]
         public string Token { get; set; } = string.Empty;
 
         [System.ComponentModel.DataAnnotations.Required]
-        [System.ComponentModel.DataAnnotations.MinLength(6, ErrorMessage = "La contraseña debe tener al menos 6 caracteres.")]
+        [System.ComponentModel.DataAnnotations.StringLength(128, MinimumLength = 6, ErrorMessage = "La contraseña debe tener entre 6 y 128 caracteres.")]
         public string NuevaClave { get; set; } = string.Empty;
 
+        [System.ComponentModel.DataAnnotations.StringLength(64)]
         public string? DispositivoId { get; set; }
+        [System.ComponentModel.DataAnnotations.StringLength(120)]
         public string? EtiquetaDispositivo { get; set; }
     }
 
@@ -746,15 +894,25 @@ namespace SilogisApi.Models
 
     public class PeticionActualizarMiPerfilDto
     {
+        [Required]
+        [StringLength(120)]
         public string NombreCompleto { get; set; } = string.Empty;
+        [StringLength(20)]
         public string? DocumentoIdentidad { get; set; }
+        [StringLength(20)]
         public string? Telefono { get; set; }
+        [EmailAddress]
+        [StringLength(150)]
         public string? CorreoElectronico { get; set; }
     }
 
     public class PeticionCambiarMiClaveDto
     {
+        [Required]
+        [StringLength(128)]
         public string ClaveActual { get; set; } = string.Empty;
+        [Required]
+        [StringLength(128, MinimumLength = 6)]
         public string NuevaClave { get; set; } = string.Empty;
     }
 
@@ -767,9 +925,16 @@ namespace SilogisApi.Models
 
     public class PeticionRecuperarClaveDto
     {
+        [StringLength(30)]
         public string? CodigoColiseo { get; set; }
+        [Required]
+        [StringLength(150)]
         public string NombreUsuario { get; set; } = string.Empty;
+        [Required]
+        [StringLength(40)]
         public string CodigoRecuperacion { get; set; } = string.Empty;
+        [Required]
+        [StringLength(128, MinimumLength = 6)]
         public string NuevaClave { get; set; } = string.Empty;
     }
 
@@ -803,17 +968,35 @@ namespace SilogisApi.Models
 
     public class PeticionRegistrarEmpresaDto
     {
+        [Required]
+        [StringLength(150, MinimumLength = 3)]
         public string NombreComercial { get; set; } = string.Empty;
+        [StringLength(180)]
         public string? RazonSocial { get; set; }
+        [StringLength(11)]
         public string? Ruc { get; set; }
+        [Required]
+        [StringLength(80)]
         public string Ciudad { get; set; } = "Lima";
+        [StringLength(200)]
         public string? Direccion { get; set; }
+        [StringLength(25)]
         public string? TelefonoEmpresa { get; set; }
+        [EmailAddress]
+        [StringLength(150)]
         public string? CorreoEmpresa { get; set; }
+        [Required]
+        [StringLength(120, MinimumLength = 3)]
         public string NombreCompletoDuenio { get; set; } = string.Empty;
+        [StringLength(20)]
         public string? DocumentoIdentidadDuenio { get; set; }
+        [StringLength(25)]
         public string? TelefonoDuenio { get; set; }
+        [Required]
+        [StringLength(40, MinimumLength = 3)]
         public string NombreUsuarioDuenio { get; set; } = string.Empty;
+        [Required]
+        [StringLength(128, MinimumLength = 6)]
         public string ClaveDuenio { get; set; } = string.Empty;
     }
 
@@ -867,12 +1050,22 @@ namespace SilogisApi.Models
 
     public class PeticionActualizarEmpresaDto
     {
+        [Required]
+        [StringLength(150, MinimumLength = 3)]
         public string NombreComercial { get; set; } = string.Empty;
+        [StringLength(180)]
         public string? RazonSocial { get; set; }
+        [StringLength(11)]
         public string? Ruc { get; set; }
+        [Required]
+        [StringLength(80)]
         public string Ciudad { get; set; } = "Lima";
+        [StringLength(200)]
         public string? Direccion { get; set; }
+        [StringLength(25)]
         public string? Telefono { get; set; }
+        [EmailAddress]
+        [StringLength(150)]
         public string? CorreoContacto { get; set; }
     }
 
@@ -886,11 +1079,20 @@ namespace SilogisApi.Models
         [StringLength(64, MinimumLength = 16)]
         public string ClaveIdempotencia { get; set; } = string.Empty;
         // General | Estandar | Balcon
+        [Required]
+        [StringLength(30)]
         public string TipoEntrada { get; set; } = "General";
+        [Range(1, 500)]
         public int CantidadBoletos { get; set; } = 1;
+        [Range(0, 500)]
         public int CantidadNinos { get; set; }
+        [Required]
+        [StringLength(50)]
         public string MetodoPago { get; set; } = "Efectivo"; // Efectivo, Yape, Plin, Tarjeta
+        [StringLength(80)]
         public string? NumeroComprobante { get; set; }
+        [Required]
+        [StringLength(500)]
         public string NombreComprador { get; set; } = string.Empty;
     }
 
@@ -1331,7 +1533,10 @@ namespace SilogisApi.Models
         public string EstadoEtiqueta => MotorCalculoApuestas.ObtenerEtiquetaEstadoAporte(Estado);
         public string MetodoPago { get; set; } = string.Empty;
         public string? NumeroComprobante { get; set; }
+
+        [JsonIgnore]
         public string? ClaveIdempotencia { get; set; }
+
         public string NombreUsuarioOperador { get; set; } = string.Empty;
         public DateTimeOffset FechaRegistro { get; set; }
         public DateTimeOffset? FechaLiquidacion { get; set; }

@@ -69,7 +69,8 @@ namespace SilogisApi.Models
             string? ciudad,
             int totalGalpones,
             int totalPeleas,
-            int peleasFinalizadas)
+            int peleasFinalizadas,
+            bool incluirCodigoTv = true)
         {
             var ubicacionSaneada = MapeadorTvPublica.SanearTexto(evento.Ubicacion, 140);
             var ciudadSaneada = MapeadorTvPublica.SanearTexto(ciudad, 60);
@@ -86,7 +87,7 @@ namespace SilogisApi.Models
                 TotalGalpones = Math.Max(0, totalGalpones),
                 TotalPeleas = Math.Max(0, totalPeleas),
                 PeleasFinalizadas = Math.Max(0, peleasFinalizadas),
-                CodigoPublicoTv = ResolverCodigoPublicoVisible(evento)
+                CodigoPublicoTv = incluirCodigoTv ? ResolverCodigoPublicoVisible(evento) : null
             };
         }
 

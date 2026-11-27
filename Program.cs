@@ -138,12 +138,12 @@ builder.Services.Configure<ForwardedHeadersOptions>(opciones =>
 
 var limiteInicioSesion = Math.Clamp(
     builder.Configuration.GetValue<int?>("Seguridad:LimiteInicioSesionIpPorMinuto")
-        ?? (builder.Environment.IsDevelopment() ? 1200 : 60),
+        ?? (builder.Environment.IsDevelopment() ? 1200 : 10),
     1,
     10000);
 var limiteAccesoRapido = Math.Clamp(
     builder.Configuration.GetValue<int?>("Seguridad:LimiteAccesoRapidoIpPorMinuto")
-        ?? (builder.Environment.IsDevelopment() ? 1200 : 120),
+        ?? (builder.Environment.IsDevelopment() ? 1200 : 30),
     1,
     10000);
 
@@ -222,6 +222,7 @@ builder.Services.AddScoped<ITesoreriaServicio, TesoreriaServicio>();
 builder.Services.AddScoped<IContextoEmpresaActual, ContextoEmpresaActual>();
 builder.Services.AddScoped<IAutenticacionServicio, AutenticacionServicio>();
 builder.Services.AddScoped<IAdministracionPlataformaServicio, AdministracionPlataformaServicio>();
+builder.Services.AddScoped<IDepuracionDatosServicio, DepuracionDatosServicio>();
 builder.Services.AddScoped<IServicioCorreoElectronico, ServicioCorreoElectronico>();
 builder.Services.AddSingleton<AdministradorTransmisionesTv>();
 builder.Services.AddSingleton<AdministradorTransmisionesApuestas>();
@@ -435,7 +436,9 @@ using (var scope = app.Services.CreateScope())
             ALTER TABLE "EventosGallera"
                 ADD COLUMN IF NOT EXISTS "PorcentajeComisionEmpate" NUMERIC(5, 2) NOT NULL DEFAULT 5.00;
             ALTER TABLE "EventosGallera"
-                ADD COLUMN IF NOT EXISTS "PorcentajePozoPremios" NUMERIC(5, 2) NOT NULL DEFAULT 70.00;
+                ADD COLUMN IF NOT EXISTS "PorcentajePozoPremios" NUMERIC(5, 2) NOT NULL DEFAULT 50.00;
+            ALTER TABLE "EventosGallera"
+                ALTER COLUMN "PorcentajePozoPremios" SET DEFAULT 50.00;
             ALTER TABLE "EventosGallera"
                 ADD COLUMN IF NOT EXISTS "PrecioEntradaNinoSoles" NUMERIC(12, 2) NOT NULL DEFAULT 0.00;
             ALTER TABLE "EventosGallera"
@@ -969,7 +972,130 @@ using (var scope = app.Services.CreateScope())
             await context.Database.ExecuteSqlRawAsync(sqlMigracion);
         }
 
-        if (builder.Environment.IsDevelopment())
+        using (var flujoMigracion = typeof(Program).Assembly.GetManifestResourceStream(
+            "SilogisApi.Migraciones.AgregarPagosInscripcion.sql")
+            ?? throw new InvalidOperationException("No se encontró la migración de pagos de inscripción."))
+        using (var lectorMigracion = new StreamReader(flujoMigracion))
+        {
+            var sqlMigracion = await lectorMigracion.ReadToEndAsync();
+            await context.Database.ExecuteSqlRawAsync(sqlMigracion);
+        }
+
+        using (var flujoMigracion = typeof(Program).Assembly.GetManifestResourceStream(
+            "SilogisApi.Migraciones.EndurecerIntegridadYAuth.sql")
+            ?? throw new InvalidOperationException("No se encontró la migración de endurecimiento relacional y de autenticación."))
+        using (var lectorMigracion = new StreamReader(flujoMigracion))
+        {
+            var sqlMigracion = await lectorMigracion.ReadToEndAsync();
+            await context.Database.ExecuteSqlRawAsync(sqlMigracion);
+        }
+
+        // Esquema para ActasDepuracionDatos y soporte seguro de depuración controlada dentro de transacción autorizada
+        await context.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TABLE IF NOT EXISTS "ActasDepuracionDatos" (
+                "Id" SERIAL PRIMARY KEY,
+                "CodigoActa" VARCHAR(40) NOT NULL,
+                "Ambito" VARCHAR(30) NOT NULL,
+                "TipoOperacion" VARCHAR(60) NOT NULL,
+                "EmpresaId" INTEGER REFERENCES "EmpresasColiseo" ("Id") ON DELETE SET NULL,
+                "NombreEmpresa" VARCHAR(160) NOT NULL,
+                "CodigoColiseo" VARCHAR(30) NOT NULL,
+                "RucEmpresa" VARCHAR(15),
+                "EjecutadoPorId" INTEGER NOT NULL,
+                "EjecutadoPorUsuario" VARCHAR(80) NOT NULL,
+                "EjecutadoPorNombre" VARCHAR(140) NOT NULL,
+                "EjecutadoPorRol" VARCHAR(50) NOT NULL,
+                "Motivo" VARCHAR(300) NOT NULL,
+                "FechaEjecucionUtc" TIMESTAMPTZ NOT NULL,
+                "TotalEventosAntes" INTEGER NOT NULL DEFAULT 0,
+                "TotalEventosEliminados" INTEGER NOT NULL DEFAULT 0,
+                "TotalEventosConservados" INTEGER NOT NULL DEFAULT 0,
+                "TotalUsuariosEliminados" INTEGER NOT NULL DEFAULT 0,
+                "TotalEmpresasEliminadas" INTEGER NOT NULL DEFAULT 0,
+                "TotalRegistrosEliminados" INTEGER NOT NULL DEFAULT 0,
+                "TotalTaquillaEliminadaSoles" NUMERIC(18, 2) NOT NULL DEFAULT 0.00,
+                "TotalComisionesEliminadasSoles" NUMERIC(18, 2) NOT NULL DEFAULT 0.00,
+                "TotalMovimientosNetoSoles" NUMERIC(18, 2) NOT NULL DEFAULT 0.00,
+                "DetalleJson" TEXT NOT NULL DEFAULT '{{}}',
+                "HuellaSha256" VARCHAR(64) NOT NULL
+            );
+
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_ActasDepuracionDatos_CodigoActa"
+                ON "ActasDepuracionDatos" ("CodigoActa");
+            CREATE INDEX IF NOT EXISTS "IX_ActasDepuracionDatos_EmpresaId_FechaEjecucionUtc"
+                ON "ActasDepuracionDatos" ("EmpresaId", "FechaEjecucionUtc");
+            CREATE INDEX IF NOT EXISTS "IX_ActasDepuracionDatos_Ambito_FechaEjecucionUtc"
+                ON "ActasDepuracionDatos" ("Ambito", "FechaEjecucionUtc");
+
+            DO $$
+            BEGIN
+                IF EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conname = 'FK_BitacoraPlataforma_UsuariosSistema_UsuarioAfectadoId'
+                ) THEN
+                    ALTER TABLE "BitacoraPlataforma"
+                        DROP CONSTRAINT "FK_BitacoraPlataforma_UsuariosSistema_UsuarioAfectadoId";
+                END IF;
+                IF to_regclass('public."BitacoraPlataforma"') IS NOT NULL THEN
+                    ALTER TABLE "BitacoraPlataforma"
+                        ADD CONSTRAINT "FK_BitacoraPlataforma_UsuariosSistema_UsuarioAfectadoId"
+                        FOREIGN KEY ("UsuarioAfectadoId") REFERENCES "UsuariosSistema" ("Id") ON DELETE SET NULL;
+                END IF;
+            END $$;
+
+            -- Mantiene la inmutabilidad en operaciones normales y solo permite borrar en depuración transaccional autorizada
+            CREATE OR REPLACE FUNCTION fn_bloquear_mutacion_auditoria()
+            RETURNS TRIGGER
+            LANGUAGE plpgsql
+            AS $$
+            BEGIN
+                IF current_setting('app.depuracion_autorizada', true) = 'on' THEN
+                    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+                    RETURN NEW;
+                END IF;
+
+                IF TG_OP = 'DELETE' THEN
+                    RAISE EXCEPTION 'Los registros de auditoria son inmutables y no pueden eliminarse.'
+                        USING ERRCODE = '22000';
+                END IF;
+
+                IF TG_OP = 'UPDATE' THEN
+                    IF NEW."EventoId" IS NULL AND OLD."EventoId" IS NOT NULL
+                       AND NEW."EmpresaId" = OLD."EmpresaId"
+                       AND NEW."UsuarioSistemaId" = OLD."UsuarioSistemaId"
+                       AND NEW."Modulo" = OLD."Modulo"
+                       AND NEW."Accion" = OLD."Accion"
+                       AND NEW."MontoRegistradoSoles" = OLD."MontoRegistradoSoles" THEN
+                        RETURN NEW;
+                    END IF;
+
+                    RAISE EXCEPTION 'Los registros de auditoria son inmutables y no pueden modificarse.'
+                        USING ERRCODE = '22000';
+                END IF;
+
+                RETURN NEW;
+            END;
+            $$;
+
+            CREATE OR REPLACE FUNCTION fn_bloquear_mutacion_tesoreria()
+            RETURNS TRIGGER
+            LANGUAGE plpgsql
+            AS $$
+            BEGIN
+                IF current_setting('app.depuracion_autorizada', true) = 'on' THEN
+                    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+                    RETURN NEW;
+                END IF;
+
+                RAISE EXCEPTION 'Los registros de tesorería son inmutables y no pueden modificarse ni eliminarse.'
+                    USING ERRCODE = '22000';
+            END;
+            $$;
+            """);
+
+        if (builder.Environment.IsDevelopment()
+            && (builder.Configuration.GetValue<bool?>("BaseDatos:SembrarCuentasDemoAlInicio") ?? false))
         {
             var authServicio = scope.ServiceProvider.GetRequiredService<IAutenticacionServicio>();
             await authServicio.InicializarUsuariosPredeterminadosAsync();
@@ -1057,18 +1183,23 @@ else
 
 app.UseResponseCompression();
 
-// Cabeceras de seguridad globales y estrictas para los endpoints públicos de la pantalla TV.
+// Cabeceras de seguridad globales para toda la API; evita cacheo de PII y respuestas sensibles.
 app.Use(async (contexto, siguiente) =>
 {
     var cabeceras = contexto.Response.Headers;
+    var ruta = contexto.Request.Path;
+    var esFotoGalpon = ruta.StartsWithSegments("/api/galpones")
+        && ruta.Value?.EndsWith("/foto", StringComparison.OrdinalIgnoreCase) == true;
+
     cabeceras["X-Content-Type-Options"] = "nosniff";
-    if (contexto.Request.Path.StartsWithSegments("/api/tv/publico"))
+    cabeceras["X-Frame-Options"] = "DENY";
+    cabeceras["Referrer-Policy"] = "no-referrer";
+    cabeceras["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()";
+    cabeceras["Cross-Origin-Opener-Policy"] = "same-origin";
+
+    if (ruta.StartsWithSegments("/api") && !esFotoGalpon)
     {
-        cabeceras["X-Frame-Options"] = "DENY";
-        cabeceras["Referrer-Policy"] = "no-referrer";
         cabeceras["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-        cabeceras["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()";
-        cabeceras["Cross-Origin-Opener-Policy"] = "same-origin";
         cabeceras.CacheControl = "no-store, no-cache, must-revalidate";
         cabeceras.Pragma = "no-cache";
     }

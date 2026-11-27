@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace SilogisApi.Models
 {
@@ -28,6 +29,8 @@ namespace SilogisApi.Models
     public class DuenioResumenPlataformaDto
     {
         public int UsuarioId { get; set; }
+
+        [JsonIgnore]
         public int EmpresaId { get; set; }
         public string NombreCompleto { get; set; } = string.Empty;
         public string NombreUsuario { get; set; } = string.Empty;

@@ -19,6 +19,7 @@ namespace SilogisApi.Controllers
         private readonly AdministradorTransmisionesTorneo _transmisionesTorneo;
         private readonly AdministradorTransmisionesTv _transmisionesTv;
         private readonly IHostEnvironment _entorno;
+        private readonly IDepuracionDatosServicio? _depuracionServicio;
 
         public EventosController(
             ApplicationDbContext context,
@@ -26,7 +27,8 @@ namespace SilogisApi.Controllers
             AdministradorTransmisionesApuestas transmisionesApuestas,
             AdministradorTransmisionesTorneo transmisionesTorneo,
             AdministradorTransmisionesTv transmisionesTv,
-            IHostEnvironment entorno)
+            IHostEnvironment entorno,
+            IDepuracionDatosServicio? depuracionServicio = null)
         {
             _context = context;
             _cotejoServicio = cotejoServicio;
@@ -34,29 +36,62 @@ namespace SilogisApi.Controllers
             _transmisionesTorneo = transmisionesTorneo;
             _transmisionesTv = transmisionesTv;
             _entorno = entorno;
+            _depuracionServicio = depuracionServicio;
         }
 
+        [RolesPermitidos(
+            RolUsuario.Administrador,
+            RolUsuario.Tesorero,
+            RolUsuario.JuezPelea,
+            RolUsuario.OperadorEmparejamientosPactos,
+            RolUsuario.MesaInscripcionBalanza,
+            RolUsuario.OperadorApuestas,
+            RolUsuario.Taquilla)]
         [HttpGet]
         public async Task<ActionResult<IEnumerable<EventoGallera>>> ObtenerTodos()
         {
             var eventos = await _context.EventosGallera
                 .AsNoTracking()
+                .OrderByDescending(e => e.Fecha)
                 .ToListAsync();
 
-            return Ok(eventos.OrderByDescending(e => e.Fecha));
+            if (!PuedeVerCodigoTv())
+            {
+                foreach (var ev in eventos)
+                {
+                    ev.CodigoPublico = string.Empty;
+                }
+            }
+
+            return Ok(eventos);
         }
 
+        [RolesPermitidos(
+            RolUsuario.Administrador,
+            RolUsuario.Tesorero,
+            RolUsuario.JuezPelea,
+            RolUsuario.OperadorEmparejamientosPactos,
+            RolUsuario.MesaInscripcionBalanza,
+            RolUsuario.OperadorApuestas,
+            RolUsuario.Taquilla)]
         [HttpGet("{id:int}")]
         public async Task<ActionResult<EventoGallera>> ObtenerPorId(int id)
         {
             var evento = await _context.EventosGallera
                 .AsNoTracking()
-                .Include(e => e.Galpones)
-                .Include(e => e.Gallos)
-                .Include(e => e.Peleas)
                 .FirstOrDefaultAsync(e => e.Id == id);
 
-            return evento is null ? NotFound("El evento no fue encontrado.") : Ok(evento);
+            if (evento is null)
+            {
+                return NotFound("El evento no fue encontrado.");
+            }
+
+            if (!PuedeVerCodigoTv())
+            {
+                evento.CodigoPublico = string.Empty;
+            }
+
+            return Ok(evento);
         }
 
         [RolesPermitidos(RolUsuario.Administrador)]
@@ -70,12 +105,12 @@ namespace SilogisApi.Controllers
 
             if (peticion.PorcentajeComisionApuesta < 0m || peticion.PorcentajeComisionApuesta > 100m)
             {
-                return BadRequest("El porcentaje de comisión por apuesta ganada debe estar entre 0% y 100%.");
+                return BadRequest("El porcentaje de comisión por peleas ganadas debe estar entre 0% y 100%.");
             }
 
             if (peticion.PorcentajeComisionEmpate < 0m || peticion.PorcentajeComisionEmpate > 100m)
             {
-                return BadRequest("El porcentaje de comisión por empate o anulación debe estar entre 0% y 100%.");
+                return BadRequest("El porcentaje de comisión por empate o pelea nula debe estar entre 0% y 100%.");
             }
 
             if (peticion.PorcentajePozoPremios <= 0m || peticion.PorcentajePozoPremios > 100m)
@@ -138,6 +173,8 @@ namespace SilogisApi.Controllers
             {
                 return Conflict("No se pudo crear el evento por una colisión concurrente de numeración. Intente nuevamente.");
             }
+
+            await AplicarRetencionAutomaticaSiCorrespondeAsync(nuevoEvento.EmpresaId);
 
             return CreatedAtAction(nameof(ObtenerPorId), new { id = nuevoEvento.Id }, nuevoEvento);
         }
@@ -211,6 +248,11 @@ namespace SilogisApi.Controllers
                 });
             }
 
+            if (!Enum.IsDefined(evento.Estado))
+            {
+                return BadRequest("El estado indicado no es válido.");
+            }
+
             if (evento.Estado == EstadoEvento.Finalizado)
             {
                 return BadRequest("Para finalizar y bloquear el evento utilice el cierre oficial en el acta.");
@@ -219,6 +261,22 @@ namespace SilogisApi.Controllers
             if (string.IsNullOrWhiteSpace(evento.Nombre) || evento.Nombre.Trim().Length > 150)
             {
                 return BadRequest("El nombre del evento es obligatorio y no puede superar los 150 caracteres.");
+            }
+
+            if ((evento.Ubicacion?.Trim().Length ?? 0) > 200 || (evento.Observaciones?.Trim().Length ?? 0) > 500)
+            {
+                return BadRequest("La ubicación u observaciones exceden el largo máximo permitido.");
+            }
+
+            if (evento.PuntosVictoria < 1 || evento.PuntosVictoria > 10
+                || evento.PuntosEmpate < 0 || evento.PuntosEmpate > 5
+                || evento.PuntosDerrota < 0 || evento.PuntosDerrota > 5
+                || evento.TiempoLimiteSegundos < 60 || evento.TiempoLimiteSegundos > 3600
+                || evento.ToleranciaPesoGramos < 1m || evento.ToleranciaPesoGramos > 500m
+                || evento.TarifaInscripcionSoles < 0m || evento.TarifaInscripcionSoles > 100000m
+                || evento.TarifaInscripcionSoles != decimal.Round(evento.TarifaInscripcionSoles, 2))
+            {
+                return BadRequest("Alguno de los parámetros de puntaje, tiempo, tolerancia o tarifa está fuera del rango permitido.");
             }
 
             if (evento.PorcentajeComisionApuesta < 0m || evento.PorcentajeComisionApuesta > 100m
@@ -528,6 +586,9 @@ namespace SilogisApi.Controllers
             _transmisionesApuestas.Publicar(id, "EventoFinalizado");
             _transmisionesTorneo.Publicar(id, "EventoFinalizado");
             _transmisionesTv.PublicarCierreDefinitivo(id);
+
+            await AplicarRetencionAutomaticaSiCorrespondeAsync(evento.EmpresaId);
+
             return Ok(new { Mensaje = "Evento finalizado y base de datos bloqueada para alteraciones.", FechaCierre = evento.FechaCierre });
         }
 
@@ -592,6 +653,34 @@ namespace SilogisApi.Controllers
             }
         }
 
+        private async Task AplicarRetencionAutomaticaSiCorrespondeAsync(int empresaId)
+        {
+            if (_depuracionServicio is null)
+            {
+                return;
+            }
+
+            try
+            {
+                var usuario = HttpContext?.Items.TryGetValue(
+                    AutorizacionApiFiltro.ClaveUsuarioAutenticado,
+                    out var valor) == true
+                    ? valor as UsuarioSistema
+                    : null;
+
+                await _depuracionServicio.AplicarRetencionAutomaticaDosEventosAsync(
+                    empresaId,
+                    usuario?.Id ?? 0,
+                    usuario?.NombreUsuario ?? "sistema",
+                    usuario?.NombreCompleto ?? "Retención automática del sistema",
+                    usuario is not null ? JerarquiaRoles.ObtenerEtiquetaRol(usuario.Rol) : "Sistema");
+            }
+            catch
+            {
+                // No interrumpir el flujo operativo si no hay eventos finalizados elegibles
+            }
+        }
+
         private bool EsUsuarioDuenio()
         {
             return HttpContext.Items.TryGetValue(
@@ -599,6 +688,17 @@ namespace SilogisApi.Controllers
                 out var valor)
                 && valor is UsuarioSistema usuario
                 && usuario.Rol == RolUsuario.Duenio;
+        }
+
+        private bool PuedeVerCodigoTv()
+        {
+            return HttpContext.Items.TryGetValue(
+                AutorizacionApiFiltro.ClaveUsuarioAutenticado,
+                out var valor)
+                && valor is UsuarioSistema usuario
+                && (JerarquiaRoles.EsRolDirectivo(usuario.Rol)
+                    || usuario.Rol == RolUsuario.OperadorEmparejamientosPactos
+                    || usuario.Rol == RolUsuario.JuezPelea);
         }
 
         private async Task<string> GenerarCodigoPublicoUnicoAsync()

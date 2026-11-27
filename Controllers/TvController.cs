@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using SilogisApi.Atributos;
 using SilogisApi.Data;
 using SilogisApi.Models;
 using SilogisApi.Services;
@@ -36,6 +37,7 @@ namespace SilogisApi.Controllers
             _entorno = entorno;
         }
 
+        [RolesPermitidos(RolUsuario.Administrador, RolUsuario.OperadorEmparejamientosPactos, RolUsuario.JuezPelea)]
         [HttpGet("en-vivo/{eventoId:int}")]
         public async Task<ActionResult<DatosTvEnVivoDto>> ObtenerDatosEnVivo(int eventoId)
         {
@@ -58,6 +60,7 @@ namespace SilogisApi.Controllers
             }
         }
 
+        [RolesPermitidos(RolUsuario.Administrador, RolUsuario.OperadorEmparejamientosPactos, RolUsuario.JuezPelea)]
         [HttpGet("en-vivo/{eventoId:int}/transmision")]
         public async Task TransmitirEnVivo(int eventoId, CancellationToken cancelar)
         {

@@ -244,8 +244,8 @@ namespace SilogisApi.Controllers
             var peleasPorId = peleas.ToDictionary(p => p.Id);
             var hayPeleaEnCombate = peleas.Any(p => p.Estado == EstadoPelea.EnRuedo || p.Estado == EstadoPelea.Pausada);
             var ventanaActivaEvento = ConstruirVentanaActivaEventoDto(eventoId, ventanas, peleasPorId, ahora);
-            var pagosBloqueados = false;
-            string? motivoBloqueoPagos = null;
+            var pagosBloqueados = ventanaActivaEvento?.PagosBloqueados ?? false;
+            var motivoBloqueoPagos = ConstruirMotivoBloqueoPagos(ventanaActivaEvento);
 
             var ventanaPorPelea = ventanas
                 .GroupBy(v => v.PeleaId)
@@ -687,8 +687,9 @@ namespace SilogisApi.Controllers
 
             var hayPeleaEnCombate = peleasMinimas.Values.Any(
                 p => p.Estado == EstadoPelea.EnRuedo || p.Estado == EstadoPelea.Pausada);
-            var pagosBloqueados = false;
-            string? motivoBloqueoPagos = null;
+            var ventanaActivaEvento = ConstruirVentanaActivaEventoDto(eventoId, ventanasEvento, peleasMinimas, ahora);
+            var pagosBloqueados = ventanaActivaEvento?.PagosBloqueados ?? false;
+            var motivoBloqueoPagos = ConstruirMotivoBloqueoPagos(ventanaActivaEvento);
 
             return Ok(ArmarResumenPeleaDto(
                 pelea,
@@ -914,6 +915,455 @@ namespace SilogisApi.Controllers
         // =========================================================================
         // 2.3 Registrar Pacto entre Dueños (disponible en todo momento con gallos elegibles)
         // =========================================================================
+        [RolesPermitidos(RolUsuario.OperadorApuestas, RolUsuario.Administrador)]
+        [HttpPost("pactos-duenios")]
+        public async Task<ActionResult<PactoApuestaDto>> RegistrarPactoDuenios(
+            int eventoId,
+            [FromBody] PeticionRegistrarPactoDueniosDto peticion)
+        {
+            var usuario = ObtenerUsuarioAutenticado();
+            if (usuario is null)
+            {
+                return Unauthorized(new { mensaje = "La sesión no es válida o ha vencido." });
+            }
+
+            if (peticion.GalloRojoId <= 0 || peticion.GalloAzulId <= 0 || peticion.GalloRojoId == peticion.GalloAzulId)
+            {
+                return BadRequest("Debe seleccionar dos gallos distintos (esquina Roja y esquina Azul).");
+            }
+
+            var montoRojo = decimal.Round(peticion.MontoRojoSoles, 2);
+            var montoAzul = decimal.Round(peticion.MontoAzulSoles, 2);
+            if (montoRojo < 1m || montoRojo > 1000000m || montoAzul < 1m || montoAzul > 1000000m)
+            {
+                return BadRequest("Los montos pactados deben estar entre S/ 1.00 y S/ 1,000,000.00.");
+            }
+
+            if (!peticion.EsGabela && montoRojo != montoAzul)
+            {
+                return BadRequest("En un pacto parejo sin gabela, ambos montos deben ser iguales.");
+            }
+
+            var metodoRojo = string.IsNullOrWhiteSpace(peticion.MetodoPagoRojo) ? "Efectivo" : peticion.MetodoPagoRojo.Trim();
+            var metodoAzul = string.IsNullOrWhiteSpace(peticion.MetodoPagoAzul) ? "Efectivo" : peticion.MetodoPagoAzul.Trim();
+            if (!CatalogosTesoreria.EsMetodoPagoValido(metodoRojo) || !CatalogosTesoreria.EsMetodoPagoValido(metodoAzul))
+            {
+                return BadRequest("Uno de los métodos de pago indicados no pertenece al catálogo permitido.");
+            }
+
+            var claveIdempotencia = string.IsNullOrWhiteSpace(peticion.ClaveIdempotencia)
+                ? null
+                : peticion.ClaveIdempotencia.Trim();
+            if (claveIdempotencia is not null && claveIdempotencia.Length > LongitudMaximaClaveIdempotencia)
+            {
+                return BadRequest("La clave de idempotencia excede la longitud permitida.");
+            }
+
+            if (claveIdempotencia is not null)
+            {
+                var pactoExistente = await BuscarPactoPorIdempotenciaDtoAsync(eventoId, claveIdempotencia);
+                if (pactoExistente is not null)
+                {
+                    return Ok(pactoExistente);
+                }
+            }
+
+            var evento = await _context.EventosGallera
+                .AsNoTracking()
+                .FirstOrDefaultAsync(e => e.Id == eventoId);
+            if (evento is null)
+            {
+                return NotFound("El evento no fue encontrado.");
+            }
+
+            if (evento.Estado == EstadoEvento.Finalizado)
+            {
+                return BadRequest("El evento ya fue finalizado; no se admiten nuevos pactos entre dueños.");
+            }
+
+            using var transaccion = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                if (claveIdempotencia is not null)
+                {
+                    var pactoExistenteEnBloqueo = await BuscarPactoPorIdempotenciaDtoAsync(eventoId, claveIdempotencia);
+                    if (pactoExistenteEnBloqueo is not null)
+                    {
+                        await transaccion.RollbackAsync();
+                        return Ok(pactoExistenteEnBloqueo);
+                    }
+                }
+
+                var galloRojo = await _context.GallosCombate
+                    .Include(g => g.Galpon)
+                    .FirstOrDefaultAsync(g => g.Id == peticion.GalloRojoId && g.EventoId == eventoId);
+                var galloAzul = await _context.GallosCombate
+                    .Include(g => g.Galpon)
+                    .FirstOrDefaultAsync(g => g.Id == peticion.GalloAzulId && g.EventoId == eventoId);
+
+                if (galloRojo is null || galloAzul is null)
+                {
+                    await transaccion.RollbackAsync();
+                    return NotFound("Uno o ambos gallos indicados no pertenecen a este evento.");
+                }
+
+                if (galloRojo.GalponId == galloAzul.GalponId)
+                {
+                    await transaccion.RollbackAsync();
+                    return BadRequest("No se puede pactar un combate entre gallos del mismo galpón.");
+                }
+
+                if (galloRojo.Galpon is null || galloAzul.Galpon is null
+                    || galloRojo.Galpon.Suspendida || galloAzul.Galpon.Suspendida)
+                {
+                    await transaccion.RollbackAsync();
+                    return BadRequest("Uno o ambos galpones se encuentran suspendidos.");
+                }
+
+                if (galloRojo.EstadoSanitario == EstadoSanitarioGallo.Rechazado
+                    || galloAzul.EstadoSanitario == EstadoSanitarioGallo.Rechazado)
+                {
+                    await transaccion.RollbackAsync();
+                    return BadRequest("No se pueden pactar peleas con gallos en estado sanitario Rechazado.");
+                }
+
+                PeleaCombate? pelea;
+                if (peticion.PeleaId.HasValue && peticion.PeleaId.Value > 0)
+                {
+                    pelea = await ObtenerPeleaParaActualizacionAsync(eventoId, peticion.PeleaId.Value, usuario.EmpresaId);
+                    if (pelea is null)
+                    {
+                        await transaccion.RollbackAsync();
+                        return NotFound("La pelea especificada no existe en este evento.");
+                    }
+
+                    if (pelea.Estado != EstadoPelea.Programada)
+                    {
+                        await transaccion.RollbackAsync();
+                        return BadRequest("Solo se puede asociar un pacto entre dueños a una pelea programada.");
+                    }
+
+                    if (pelea.GalloRojoId != galloRojo.Id || pelea.GalloAzulId != galloAzul.Id)
+                    {
+                        await transaccion.RollbackAsync();
+                        return BadRequest("Los gallos seleccionados no coinciden con las esquinas Roja y Azul de la pelea indicada.");
+                    }
+                }
+                else
+                {
+                    var peleaExistente = await _context.PeleasCombate
+                        .FirstOrDefaultAsync(p => p.EventoId == eventoId
+                            && p.Estado == EstadoPelea.Programada
+                            && ((p.GalloRojoId == galloRojo.Id && p.GalloAzulId == galloAzul.Id)
+                                || (p.GalloRojoId == galloAzul.Id && p.GalloAzulId == galloRojo.Id)));
+
+                    if (peleaExistente is not null)
+                    {
+                        if (peleaExistente.GalloRojoId != galloRojo.Id)
+                        {
+                            await transaccion.RollbackAsync();
+                            return BadRequest("Ya existe una pelea programada entre estos gallos con las esquinas invertidas. Seleccione esa pelea respetando Rojo/Azul.");
+                        }
+                        pelea = await ObtenerPeleaParaActualizacionAsync(eventoId, peleaExistente.Id, usuario.EmpresaId);
+                    }
+                    else
+                    {
+                        var galloOcupado = await _context.PeleasCombate
+                            .AsNoTracking()
+                            .AnyAsync(p => p.EventoId == eventoId
+                                && (p.Estado == EstadoPelea.Programada || p.Estado == EstadoPelea.EnRuedo || p.Estado == EstadoPelea.Pausada)
+                                && (p.GalloRojoId == galloRojo.Id || p.GalloAzulId == galloRojo.Id
+                                    || p.GalloRojoId == galloAzul.Id || p.GalloAzulId == galloAzul.Id));
+                        if (galloOcupado)
+                        {
+                            await transaccion.RollbackAsync();
+                            return BadRequest("Uno de los gallos ya tiene un combate programado o activo.");
+                        }
+
+                        var ultimoNumero = await _context.PeleasCombate
+                            .Where(p => p.EventoId == eventoId)
+                            .Select(p => (int?)p.NumeroPelea)
+                            .MaxAsync() ?? 0;
+
+                        var nuevaPelea = new PeleaCombate
+                        {
+                            EmpresaId = evento.EmpresaId,
+                            EventoId = eventoId,
+                            NumeroPelea = ultimoNumero + 1,
+                            GalloRojoId = galloRojo.Id,
+                            GalloAzulId = galloAzul.Id,
+                            DiferenciaPesoGramos = Math.Abs(galloRojo.PesoGramos - galloAzul.PesoGramos),
+                            EsPactoManual = true,
+                            Estado = EstadoPelea.Programada,
+                            TipoPelea = TipoPelea.PactadaLibre,
+                            MontoApuestaPactadaSoles = montoRojo + montoAzul,
+                            MotivoPactoLibre = TruncarTextoOpcional(peticion.MotivoPacto, 250)
+                        };
+                        _context.PeleasCombate.Add(nuevaPelea);
+                        await _context.SaveChangesAsync();
+                        pelea = nuevaPelea;
+                    }
+                }
+
+                if (pelea is null)
+                {
+                    await transaccion.RollbackAsync();
+                    return NotFound("No se pudo resolver la pelea del pacto.");
+                }
+
+                var ahora = DateTimeOffset.UtcNow;
+                var operadorNombre = TruncarTextoOpcional(usuario.NombreCompleto, 100) ?? "Operador";
+                var pacto = new PactoApuesta
+                {
+                    EmpresaId = evento.EmpresaId,
+                    EventoId = eventoId,
+                    PeleaId = pelea.Id,
+                    CodigoPacto = "PAC-PENDIENTE",
+                    Modalidad = ModalidadApuesta.PactoDirecto,
+                    CategoriaApuesta = CategoriaApuesta.PactoDuenios,
+                    GalponRojaId = galloRojo.GalponId,
+                    GalponAzulId = galloAzul.GalponId,
+                    GalloRojoId = galloRojo.Id,
+                    GalloAzulId = galloAzul.Id,
+                    EsGabela = peticion.EsGabela || montoRojo != montoAzul,
+                    MontoTotalRojoSoles = montoRojo,
+                    MontoTotalAzulSoles = montoAzul,
+                    Estado = EstadoPactoApuesta.PendienteCustodia,
+                    ClaveIdempotencia = claveIdempotencia,
+                    UsuarioOperadorId = usuario.Id,
+                    NombreUsuarioOperador = operadorNombre,
+                    FechaRegistro = ahora,
+                    Notas = TruncarTextoOpcional(peticion.Notas, 500)
+                };
+
+                _context.PactosApuesta.Add(pacto);
+                await _context.SaveChangesAsync();
+                pacto.CodigoPacto = $"PAC-{pacto.Id:D6}";
+
+                var participanteRojo = new PeticionParticipantePactoDto
+                {
+                    NombreApostador = galloRojo.Galpon!.NombreDuenio,
+                    DocumentoIdentidad = galloRojo.Galpon.DocumentoIdentidad,
+                    Telefono = galloRojo.Galpon.Telefono,
+                    MontoSoles = montoRojo,
+                    MetodoPago = metodoRojo,
+                    NumeroComprobante = TruncarTextoOpcional(peticion.NumeroComprobanteRojo, 80),
+                    GalponId = galloRojo.GalponId
+                };
+                var participanteAzul = new PeticionParticipantePactoDto
+                {
+                    NombreApostador = galloAzul.Galpon!.NombreDuenio,
+                    DocumentoIdentidad = galloAzul.Galpon.DocumentoIdentidad,
+                    Telefono = galloAzul.Galpon.Telefono,
+                    MontoSoles = montoAzul,
+                    MetodoPago = metodoAzul,
+                    NumeroComprobante = TruncarTextoOpcional(peticion.NumeroComprobanteAzul, 80),
+                    GalponId = galloAzul.GalponId
+                };
+
+                var aporteRojo = CrearEntidadAporteDesdeParticipante(
+                    eventoId,
+                    pelea.Id,
+                    pacto.Id,
+                    ModalidadApuesta.PactoDirecto,
+                    LadoApuesta.Rojo,
+                    participanteRojo,
+                    usuario.Id,
+                    operadorNombre,
+                    ahora,
+                    galloRojo.GalponId,
+                    null,
+                    null);
+                aporteRojo.CategoriaApuesta = CategoriaApuesta.PactoDuenios;
+
+                var aporteAzul = CrearEntidadAporteDesdeParticipante(
+                    eventoId,
+                    pelea.Id,
+                    pacto.Id,
+                    ModalidadApuesta.PactoDirecto,
+                    LadoApuesta.Azul,
+                    participanteAzul,
+                    usuario.Id,
+                    operadorNombre,
+                    ahora,
+                    galloAzul.GalponId,
+                    null,
+                    null);
+                aporteAzul.CategoriaApuesta = CategoriaApuesta.PactoDuenios;
+
+                _context.AportesApuestas.Add(aporteRojo);
+                _context.AportesApuestas.Add(aporteAzul);
+                await _context.SaveChangesAsync();
+
+                var emparejamiento = MotorCalculoApuestas.EjecutarCalcePactoDirecto(
+                    aporteRojo,
+                    aporteAzul,
+                    pacto.Id,
+                    ahora);
+                _context.EmparejamientosApuestas.Add(emparejamiento);
+
+                if (pelea.MontoApuestaPactadaSoles is null || pelea.MontoApuestaPactadaSoles <= 0m)
+                {
+                    pelea.MontoApuestaPactadaSoles = montoRojo + montoAzul;
+                }
+
+                await _context.SaveChangesAsync();
+                await transaccion.CommitAsync();
+
+                pacto.GalponRoja = galloRojo.Galpon;
+                pacto.GalponAzul = galloAzul.Galpon;
+                pacto.GalloRojo = galloRojo;
+                pacto.GalloAzul = galloAzul;
+
+                _transmisionesApuestas.Publicar(eventoId, "PactoDueniosRegistrado", pelea.Id);
+                _transmisionesTorneo.Publicar(eventoId, "PactoDueniosRegistrado", pelea.Id);
+
+                var dto = ArmarPactoDto(
+                    pacto,
+                    pelea.NumeroPelea,
+                    new List<AporteApuesta> { aporteRojo, aporteAzul },
+                    new List<EmparejamientoApuesta> { emparejamiento });
+
+                return CreatedAtAction(nameof(ObtenerApuestasPelea), new { eventoId, peleaId = pelea.Id }, dto);
+            }
+            catch (InvalidOperationException ex)
+            {
+                await transaccion.RollbackAsync();
+                return BadRequest(ex.Message);
+            }
+            catch (DbUpdateException) when (claveIdempotencia is not null)
+            {
+                await transaccion.RollbackAsync();
+                _context.ChangeTracker.Clear();
+                var pactoExistente = await BuscarPactoPorIdempotenciaDtoAsync(eventoId, claveIdempotencia);
+                if (pactoExistente is not null)
+                {
+                    return Ok(pactoExistente);
+                }
+                throw;
+            }
+            catch
+            {
+                await transaccion.RollbackAsync();
+                throw;
+            }
+        }
+
+        [RolesPermitidos(RolUsuario.OperadorApuestas, RolUsuario.Administrador)]
+        [HttpPost("pactos/{pactoId:int}/confirmar-custodia")]
+        public async Task<ActionResult<PactoApuestaDto>> ConfirmarCustodiaPacto(
+            int eventoId,
+            int pactoId,
+            [FromBody] PeticionConfirmarCustodiaPactoDto peticion)
+        {
+            var usuario = ObtenerUsuarioAutenticado();
+            if (usuario is null)
+            {
+                return Unauthorized(new { mensaje = "La sesión no es válida o ha vencido." });
+            }
+
+            var metodoRojo = string.IsNullOrWhiteSpace(peticion.MetodoPagoRojo) ? "Efectivo" : peticion.MetodoPagoRojo.Trim();
+            var metodoAzul = string.IsNullOrWhiteSpace(peticion.MetodoPagoAzul) ? "Efectivo" : peticion.MetodoPagoAzul.Trim();
+            if (!CatalogosTesoreria.EsMetodoPagoValido(metodoRojo) || !CatalogosTesoreria.EsMetodoPagoValido(metodoAzul))
+            {
+                return BadRequest("Uno de los métodos de pago indicados no pertenece al catálogo permitido.");
+            }
+
+            var evento = await _context.EventosGallera
+                .AsNoTracking()
+                .FirstOrDefaultAsync(e => e.Id == eventoId);
+            if (evento is null)
+            {
+                return NotFound("El evento no fue encontrado.");
+            }
+
+            if (evento.Estado == EstadoEvento.Finalizado)
+            {
+                return BadRequest("No se puede confirmar custodia en un evento finalizado.");
+            }
+
+            using var transaccion = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var pacto = await _context.PactosApuesta
+                    .FromSqlInterpolated($@"
+                        SELECT *
+                        FROM ""PactosApuesta""
+                        WHERE ""Id"" = {pactoId}
+                          AND ""EventoId"" = {eventoId}
+                          AND ""EmpresaId"" = {usuario.EmpresaId}
+                        FOR UPDATE")
+                    .Include(p => p.GalponRoja)
+                    .Include(p => p.GalponAzul)
+                    .Include(p => p.GalloRojo)
+                    .Include(p => p.GalloAzul)
+                    .FirstOrDefaultAsync();
+
+                if (pacto is null)
+                {
+                    await transaccion.RollbackAsync();
+                    return NotFound("El pacto indicado no existe en este evento.");
+                }
+
+                var numeroPelea = await _context.PeleasCombate
+                    .AsNoTracking()
+                    .Where(p => p.Id == pacto.PeleaId)
+                    .Select(p => p.NumeroPelea)
+                    .FirstOrDefaultAsync();
+
+                if (pacto.Estado == EstadoPactoApuesta.Vigente)
+                {
+                    await transaccion.RollbackAsync();
+                    var aportesV = await _context.AportesApuestas.AsNoTracking().Where(a => a.PactoApuestaId == pacto.Id).ToListAsync();
+                    var empsV = await _context.EmparejamientosApuestas.AsNoTracking().Where(e => e.PactoApuestaId == pacto.Id).ToListAsync();
+                    return Ok(ArmarPactoDto(pacto, numeroPelea, aportesV, empsV));
+                }
+
+                if (pacto.Estado != EstadoPactoApuesta.PendienteCustodia)
+                {
+                    await transaccion.RollbackAsync();
+                    return BadRequest($"El pacto {pacto.CodigoPacto} no está pendiente de custodia.");
+                }
+
+                var aportes = await _context.AportesApuestas
+                    .Where(a => a.PactoApuestaId == pacto.Id)
+                    .ToListAsync();
+
+                foreach (var ap in aportes)
+                {
+                    if (ap.Lado == LadoApuesta.Rojo)
+                    {
+                        ap.MetodoPago = metodoRojo;
+                        ap.NumeroComprobante = TruncarTextoOpcional(peticion.NumeroComprobanteRojo, 80) ?? ap.NumeroComprobante;
+                    }
+                    else
+                    {
+                        ap.MetodoPago = metodoAzul;
+                        ap.NumeroComprobante = TruncarTextoOpcional(peticion.NumeroComprobanteAzul, 80) ?? ap.NumeroComprobante;
+                    }
+                }
+
+                pacto.Estado = EstadoPactoApuesta.Vigente;
+                if (!string.IsNullOrWhiteSpace(peticion.Notas))
+                {
+                    pacto.Notas = TruncarTextoOpcional(
+                        ConcatenarNotaSegura(pacto.Notas, $"[CUSTODIA CONFIRMADA: {usuario.NombreCompleto}] {peticion.Notas.Trim()}"),
+                        500);
+                }
+
+                await _context.SaveChangesAsync();
+                await transaccion.CommitAsync();
+
+                var emps = await _context.EmparejamientosApuestas.AsNoTracking().Where(e => e.PactoApuestaId == pacto.Id).ToListAsync();
+                _transmisionesApuestas.Publicar(eventoId, "CustodiaPactoConfirmada", pacto.PeleaId);
+                return Ok(ArmarPactoDto(pacto, numeroPelea, aportes, emps));
+            }
+            catch
+            {
+                await transaccion.RollbackAsync();
+                throw;
+            }
+        }
         // =========================================================================
         // 3. Registrar aporte de participante con idempotencia y calce FIFO
         // =========================================================================
@@ -2364,42 +2814,92 @@ namespace SilogisApi.Controllers
             }
 
             var conceptoEsperado = ConceptoConciliacion(pelea.NumeroPelea);
-            var yaConciliado = await _context.MovimientosTesoreria
-                .AnyAsync(m => m.EventoId == eventoId
-                    && m.Categoria == CatalogosTesoreria.CategoriaComisionApuestas
-                    && (m.PeleaId == peleaId || m.Concepto == conceptoEsperado)
-                    && !m.Anulado);
+            var ahora = DateTimeOffset.UtcNow;
+            var rolEtiqueta = JerarquiaRoles.ObtenerEtiquetaRol(usuario.Rol);
 
-            if (yaConciliado)
-            {
-                return BadRequest($"Las comisiones de la Pelea #{pelea.NumeroPelea} ya han sido conciliadas en Tesorería.");
-            }
-
-            var movimiento = new MovimientoTesoreria
-            {
-                EventoId = eventoId,
-                PeleaId = peleaId,
-                Tipo = TipoMovimientoTesoreria.Ingreso,
-                Categoria = CatalogosTesoreria.CategoriaComisionApuestas,
-                Concepto = conceptoEsperado,
-                MontoSoles = comisionTotal,
-                MetodoPago = metodoPago,
-                NumeroComprobante = string.IsNullOrWhiteSpace(peticion.NumeroComprobante) ? null : peticion.NumeroComprobante.Trim(),
-                UsuarioResponsableId = usuario.Id,
-                NombreUsuarioResponsable = TruncarTexto($"{usuario.NombreCompleto} ({usuario.Rol})", 100),
-                RolResponsable = usuario.Rol.ToString(),
-                FechaRegistro = DateTimeOffset.UtcNow
-            };
-
-            _context.MovimientosTesoreria.Add(movimiento);
-
+            MovimientoTesoreria movimiento;
+            await using var transaccion = await _context.Database.BeginTransactionAsync();
             try
             {
+                await _context.EventosGallera
+                    .FromSqlInterpolated($@"
+                        SELECT *
+                        FROM ""EventosGallera""
+                        WHERE ""Id"" = {eventoId}
+                          AND ""EmpresaId"" = {usuario.EmpresaId}
+                        FOR UPDATE")
+                    .FirstOrDefaultAsync();
+
+                var yaConciliado = await _context.MovimientosTesoreria
+                    .AnyAsync(m => m.EventoId == eventoId
+                        && m.Categoria == CatalogosTesoreria.CategoriaComisionApuestas
+                        && (m.PeleaId == peleaId || m.Concepto == conceptoEsperado)
+                        && !m.Anulado);
+
+                if (yaConciliado)
+                {
+                    await transaccion.RollbackAsync();
+                    return Conflict(new
+                    {
+                        mensaje = $"Las comisiones de la Pelea #{pelea.NumeroPelea} ya han sido conciliadas en Tesorería."
+                    });
+                }
+
+                movimiento = new MovimientoTesoreria
+                {
+                    EmpresaId = eventoConciliacion.EmpresaId,
+                    EventoId = eventoId,
+                    PeleaId = peleaId,
+                    Tipo = TipoMovimientoTesoreria.Ingreso,
+                    Categoria = CatalogosTesoreria.CategoriaComisionApuestas,
+                    Concepto = conceptoEsperado,
+                    MontoSoles = comisionTotal,
+                    MetodoPago = metodoPago,
+                    NumeroComprobante = string.IsNullOrWhiteSpace(peticion.NumeroComprobante)
+                        ? null
+                        : TruncarTexto(peticion.NumeroComprobante.Trim(), 80),
+                    UsuarioResponsableId = usuario.Id,
+                    NombreUsuarioResponsable = TruncarTexto($"{usuario.NombreCompleto} ({usuario.Rol})", 100),
+                    RolResponsable = TruncarTexto(rolEtiqueta, 40),
+                    FechaRegistro = ahora
+                };
+
+                _context.MovimientosTesoreria.Add(movimiento);
                 await _context.SaveChangesAsync();
+
+                _context.BitacoraTesoreria.Add(new BitacoraTesoreria
+                {
+                    EmpresaId = eventoConciliacion.EmpresaId,
+                    EventoId = eventoId,
+                    AperturaCajaId = null,
+                    TipoAccion = AccionesBitacoraTesoreria.Ingreso,
+                    EntidadAfectada = "MovimientoTesoreria",
+                    EntidadId = movimiento.Id,
+                    EntidadOrigenId = null,
+                    MontoSoles = comisionTotal,
+                    MetodoPago = metodoPago,
+                    Detalle = TruncarTexto(
+                        $"Conciliación de comisiones de apuestas - Pelea #{pelea.NumeroPelea} por S/ {comisionTotal:N2} vía {metodoPago}.",
+                        600),
+                    UsuarioResponsableId = usuario.Id,
+                    NombreUsuarioResponsable = TruncarTexto(usuario.NombreUsuario, 50),
+                    NombreCompletoResponsable = TruncarTexto(usuario.NombreCompleto, 120),
+                    RolResponsable = TruncarTexto(rolEtiqueta, 40),
+                    FechaRegistro = ahora
+                });
+
+                await _context.SaveChangesAsync();
+                await transaccion.CommitAsync();
             }
             catch (DbUpdateException)
             {
+                await transaccion.RollbackAsync();
                 return Conflict($"Las comisiones de la Pelea #{pelea.NumeroPelea} ya han sido conciliadas en Tesorería.");
+            }
+            catch
+            {
+                await transaccion.RollbackAsync();
+                throw;
             }
 
             _transmisionesApuestas.Publicar(eventoId, "ConciliacionTesoreria", peleaId);
@@ -2445,6 +2945,12 @@ namespace SilogisApi.Controllers
                 return BadRequest("El medio de pago indicado no pertenece al catálogo permitido.");
             }
 
+            var ahora = DateTimeOffset.UtcNow;
+            var comprobante = string.IsNullOrWhiteSpace(peticion.NumeroComprobante)
+                ? null
+                : TruncarTexto(peticion.NumeroComprobante.Trim(), 80);
+            var rolEtiqueta = JerarquiaRoles.ObtenerEtiquetaRol(usuario.Rol);
+
             var peleas = await _context.PeleasCombate
                 .AsNoTracking()
                 .Where(p => p.EventoId == eventoId)
@@ -2457,71 +2963,101 @@ namespace SilogisApi.Controllers
                     && (a.Estado == EstadoAporteApuesta.Liquidado || a.Estado == EstadoAporteApuesta.Reembolsado))
                 .ToListAsync();
 
-            var conciliacionesExistentes = await _context.MovimientosTesoreria
-                .AsNoTracking()
-                .Where(m => m.EventoId == eventoId
-                    && m.Categoria == CatalogosTesoreria.CategoriaComisionApuestas
-                    && !m.Anulado)
-                .Select(m => new { m.PeleaId, m.Concepto })
-                .ToListAsync();
-
-            var peleasConciliadasExistentes = conciliacionesExistentes
-                .Where(c => c.PeleaId.HasValue)
-                .Select(c => c.PeleaId!.Value)
-                .ToHashSet();
-            var conceptosExistentes = conciliacionesExistentes
-                .Select(c => c.Concepto)
-                .ToHashSet(StringComparer.Ordinal);
-
             var comisionPorPelea = aportesLiquidados
                 .GroupBy(a => a.PeleaId)
                 .ToDictionary(g => g.Key, g => g.Sum(x => x.MontoComisionCobradaSoles));
 
-            var ahora = DateTimeOffset.UtcNow;
-            var comprobante = string.IsNullOrWhiteSpace(peticion.NumeroComprobante)
-                ? null
-                : peticion.NumeroComprobante.Trim();
-
             var nuevosMovimientos = new List<MovimientoTesoreria>();
-            foreach (var pelea in peleas)
-            {
-                if (!comisionPorPelea.TryGetValue(pelea.Id, out var comision) || comision <= 0m)
-                {
-                    continue;
-                }
-
-                var concepto = ConceptoConciliacion(pelea.NumeroPelea);
-                if (peleasConciliadasExistentes.Contains(pelea.Id) || conceptosExistentes.Contains(concepto))
-                {
-                    continue;
-                }
-
-                nuevosMovimientos.Add(new MovimientoTesoreria
-                {
-                    EventoId = eventoId,
-                    PeleaId = pelea.Id,
-                    Tipo = TipoMovimientoTesoreria.Ingreso,
-                    Categoria = CatalogosTesoreria.CategoriaComisionApuestas,
-                    Concepto = concepto,
-                    MontoSoles = comision,
-                    MetodoPago = metodoPago,
-                    NumeroComprobante = comprobante,
-                    UsuarioResponsableId = usuario.Id,
-                    NombreUsuarioResponsable = $"{usuario.NombreCompleto} ({usuario.Rol})",
-                    RolResponsable = usuario.Rol.ToString(),
-                    FechaRegistro = ahora
-                });
-            }
-
-            if (nuevosMovimientos.Count == 0)
-            {
-                return BadRequest("No existen comisiones pendientes por conciliar en Tesorería.");
-            }
-
             using var transaccion = await _context.Database.BeginTransactionAsync();
             try
             {
+                await _context.EventosGallera
+                    .FromSqlInterpolated($@"
+                        SELECT *
+                        FROM ""EventosGallera""
+                        WHERE ""Id"" = {eventoId}
+                          AND ""EmpresaId"" = {usuario.EmpresaId}
+                        FOR UPDATE")
+                    .FirstOrDefaultAsync();
+
+                var conciliacionesExistentes = await _context.MovimientosTesoreria
+                    .AsNoTracking()
+                    .Where(m => m.EventoId == eventoId
+                        && m.Categoria == CatalogosTesoreria.CategoriaComisionApuestas
+                        && !m.Anulado)
+                    .Select(m => new { m.PeleaId, m.Concepto })
+                    .ToListAsync();
+
+                var peleasConciliadasExistentes = conciliacionesExistentes
+                    .Where(c => c.PeleaId.HasValue)
+                    .Select(c => c.PeleaId!.Value)
+                    .ToHashSet();
+                var conceptosExistentes = conciliacionesExistentes
+                    .Select(c => c.Concepto)
+                    .ToHashSet(StringComparer.Ordinal);
+
+                foreach (var pelea in peleas)
+                {
+                    if (!comisionPorPelea.TryGetValue(pelea.Id, out var comision) || comision <= 0m)
+                    {
+                        continue;
+                    }
+
+                    var concepto = ConceptoConciliacion(pelea.NumeroPelea);
+                    if (peleasConciliadasExistentes.Contains(pelea.Id) || conceptosExistentes.Contains(concepto))
+                    {
+                        continue;
+                    }
+
+                    nuevosMovimientos.Add(new MovimientoTesoreria
+                    {
+                        EmpresaId = evento.EmpresaId,
+                        EventoId = eventoId,
+                        PeleaId = pelea.Id,
+                        Tipo = TipoMovimientoTesoreria.Ingreso,
+                        Categoria = CatalogosTesoreria.CategoriaComisionApuestas,
+                        Concepto = concepto,
+                        MontoSoles = comision,
+                        MetodoPago = metodoPago,
+                        NumeroComprobante = comprobante,
+                        UsuarioResponsableId = usuario.Id,
+                        NombreUsuarioResponsable = TruncarTexto($"{usuario.NombreCompleto} ({usuario.Rol})", 100),
+                        RolResponsable = TruncarTexto(rolEtiqueta, 40),
+                        FechaRegistro = ahora
+                    });
+                }
+
+                if (nuevosMovimientos.Count == 0)
+                {
+                    await transaccion.RollbackAsync();
+                    return BadRequest("No existen comisiones pendientes por conciliar en Tesorería.");
+                }
+
                 _context.MovimientosTesoreria.AddRange(nuevosMovimientos);
+                await _context.SaveChangesAsync();
+
+                var bitacoras = nuevosMovimientos.Select(mov => new BitacoraTesoreria
+                {
+                    EmpresaId = evento.EmpresaId,
+                    EventoId = eventoId,
+                    AperturaCajaId = null,
+                    TipoAccion = AccionesBitacoraTesoreria.Ingreso,
+                    EntidadAfectada = "MovimientoTesoreria",
+                    EntidadId = mov.Id,
+                    EntidadOrigenId = null,
+                    MontoSoles = mov.MontoSoles,
+                    MetodoPago = metodoPago,
+                    Detalle = TruncarTexto(
+                        $"Conciliación en lote ({mov.Concepto}) por S/ {mov.MontoSoles:N2} vía {metodoPago}.",
+                        600),
+                    UsuarioResponsableId = usuario.Id,
+                    NombreUsuarioResponsable = TruncarTexto(usuario.NombreUsuario, 50),
+                    NombreCompletoResponsable = TruncarTexto(usuario.NombreCompleto, 120),
+                    RolResponsable = TruncarTexto(rolEtiqueta, 40),
+                    FechaRegistro = ahora
+                }).ToList();
+
+                _context.BitacoraTesoreria.AddRange(bitacoras);
                 await _context.SaveChangesAsync();
                 await transaccion.CommitAsync();
             }
@@ -3214,13 +3750,41 @@ namespace SilogisApi.Controllers
             return null;
         }
 
-        private Task<string?> ValidarPagosNoBloqueadosEnTransaccionAsync(
+        private async Task<string?> ValidarPagosNoBloqueadosEnTransaccionAsync(
             int eventoId,
             DateTimeOffset ahora)
         {
-            _ = eventoId;
-            _ = ahora;
-            return Task.FromResult<string?>(null);
+            await CerrarVentanasVencidasEnTransaccionAsync(eventoId, ahora);
+
+            var ventanasEvento = await _context.VentanasApuestasPelea
+                .AsNoTracking()
+                .Where(v => v.EventoId == eventoId
+                    && (v.Estado == EstadoVentanaApuestas.Abierta
+                        || v.Estado == EstadoVentanaApuestas.CuentaRegresivaCierre))
+                .OrderByDescending(v => v.FechaInicioUtc)
+                .ToListAsync();
+
+            var ventanaActiva = ventanasEvento
+                .FirstOrDefault(v => ReglasElegibilidadGallo.EvaluarVentana(v, ahora).EstaAbiertaVigente);
+
+            if (ventanaActiva is null)
+            {
+                return null;
+            }
+
+            var peleaVentana = await _context.PeleasCombate
+                .AsNoTracking()
+                .Include(p => p.GalloRojo)!.ThenInclude(g => g!.Galpon)
+                .Include(p => p.GalloAzul)!.ThenInclude(g => g!.Galpon)
+                .FirstOrDefaultAsync(p => p.Id == ventanaActiva.PeleaId);
+
+            if (peleaVentana is null)
+            {
+                return null;
+            }
+
+            var ventanaDto = ConstruirVentanaPeleaDto(eventoId, peleaVentana, ventanaActiva, ahora);
+            return ConstruirMotivoBloqueoPagos(ventanaDto);
         }
 
         private async Task<int?> ObtenerVentanaAbiertaIdAsync(int eventoId, int peleaId)

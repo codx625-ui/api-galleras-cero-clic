@@ -40,7 +40,7 @@ namespace SilogisApi.Controllers
             return ConvertirResultado(resultado);
         }
 
-        [HttpPost("caja/abrir")]
+        [HttpPost("aperturas")]
         public async Task<ActionResult<AperturaCajaTesoreriaDto>> AbrirCaja(
             int eventoId,
             [FromBody] PeticionAbrirCajaTesoreriaDto peticion)

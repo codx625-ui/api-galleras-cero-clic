@@ -1,4 +1,6 @@
 using System;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -34,13 +36,67 @@ namespace SilogisApi.Models
                 return null;
             }
 
-            if (limpia.Length > 500 || !Uri.TryCreate(limpia, UriKind.Absolute, out var uri)
-                || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+            if (limpia.Length > 500
+                || !Uri.TryCreate(limpia, UriKind.Absolute, out var uri)
+                || uri.Scheme != Uri.UriSchemeHttps
+                || EsHostInternoORestringido(uri.Host))
             {
-                return "La URL de la fotografía no es válida.";
+                return "La URL de la fotografía debe usar HTTPS público y no puede apuntar a redes internas.";
             }
 
             return null;
+        }
+
+        private static bool EsHostInternoORestringido(string host)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+            {
+                return true;
+            }
+
+            var limpio = host.Trim().Trim('[', ']').ToLowerInvariant();
+            if (limpio == "localhost"
+                || limpio.EndsWith(".localhost", StringComparison.Ordinal)
+                || limpio.EndsWith(".local", StringComparison.Ordinal)
+                || limpio.EndsWith(".internal", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if (!IPAddress.TryParse(limpio, out var ip))
+            {
+                return false;
+            }
+
+            if (IPAddress.IsLoopback(ip))
+            {
+                return true;
+            }
+
+            if (ip.IsIPv4MappedToIPv6)
+            {
+                ip = ip.MapToIPv4();
+            }
+
+            if (ip.AddressFamily == AddressFamily.InterNetwork)
+            {
+                var bytes = ip.GetAddressBytes();
+                return bytes[0] == 0
+                    || bytes[0] == 10
+                    || bytes[0] == 127
+                    || (bytes[0] == 169 && bytes[1] == 254)
+                    || (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31)
+                    || (bytes[0] == 192 && bytes[1] == 168)
+                    || (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127);
+            }
+
+            if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast
+                    || (ip.GetAddressBytes()[0] & 0xFE) == 0xFC;
+            }
+
+            return false;
         }
 
         public static string? ResolverUrlFotoLigera(int galponId, string? fotoUrlOriginal)
@@ -120,12 +176,47 @@ namespace SilogisApi.Models
                 }
 
                 var mimeNormalizado = tipoMime == "image/jpg" ? "image/jpeg" : tipoMime;
+                if (!CoincideFirmaBinariaImagen(datos, mimeNormalizado))
+                {
+                    return null;
+                }
+
                 return (datos, mimeNormalizado);
             }
             catch (FormatException)
             {
                 return null;
             }
+        }
+
+        private static bool CoincideFirmaBinariaImagen(byte[] datos, string mimeNormalizado)
+        {
+            return mimeNormalizado switch
+            {
+                "image/jpeg" => datos.Length >= 3
+                    && datos[0] == 0xFF
+                    && datos[1] == 0xD8
+                    && datos[2] == 0xFF,
+                "image/png" => datos.Length >= 8
+                    && datos[0] == 0x89
+                    && datos[1] == 0x50
+                    && datos[2] == 0x4E
+                    && datos[3] == 0x47
+                    && datos[4] == 0x0D
+                    && datos[5] == 0x0A
+                    && datos[6] == 0x1A
+                    && datos[7] == 0x0A,
+                "image/webp" => datos.Length >= 12
+                    && datos[0] == 0x52 // 'R'
+                    && datos[1] == 0x49 // 'I'
+                    && datos[2] == 0x46 // 'F'
+                    && datos[3] == 0x46 // 'F'
+                    && datos[8] == 0x57 // 'W'
+                    && datos[9] == 0x45 // 'E'
+                    && datos[10] == 0x42 // 'B'
+                    && datos[11] == 0x50, // 'P'
+                _ => false
+            };
         }
     }
 }

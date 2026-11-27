@@ -31,11 +31,11 @@ namespace SilogisApi.Services
 
         public async Task<ResultadoOperacionTesoreria<EstadoCajaTesoreriaDto>> ObtenerEstadoCajaAsync(int eventoId)
         {
-            var eventoExiste = await _context.EventosGallera
+            var evento = await _context.EventosGallera
                 .AsNoTracking()
-                .AnyAsync(e => e.Id == eventoId);
+                .FirstOrDefaultAsync(e => e.Id == eventoId);
 
-            if (!eventoExiste)
+            if (evento is null)
             {
                 return ResultadoOperacionTesoreria<EstadoCajaTesoreriaDto>.Error(
                     StatusCodes.Status404NotFound,
@@ -65,12 +65,15 @@ namespace SilogisApi.Services
             var analisis = MotorCalculoTesoreria.AnalizarMovimientos(movimientos);
             var previa = MotorCalculoTesoreria.CalcularPreviaCorte(aperturas, cortes, movimientos);
 
-            var efectivoCaja = CalcularEfectivoVisibleCaja(estadoCaja, previa, analisis);
+            var estadoEfectivo = evento.Estado == EstadoEvento.Finalizado
+                ? EstadoCajaTesoreria.Cerrada
+                : estadoCaja.Estado;
+            var efectivoCaja = previa.EfectivoEsperadoSoles;
 
             return ResultadoOperacionTesoreria<EstadoCajaTesoreriaDto>.Ok(new EstadoCajaTesoreriaDto
             {
                 EventoId = eventoId,
-                EstadoCaja = estadoCaja.Estado,
+                EstadoCaja = estadoEfectivo,
                 AperturaActiva = estadoCaja.AperturaActiva is null ? null : MapearAperturaDto(estadoCaja.AperturaActiva),
                 UltimaApertura = estadoCaja.UltimaApertura is null ? null : MapearAperturaDto(estadoCaja.UltimaApertura),
                 UltimoCorte = estadoCaja.UltimoCorteArqueo is null ? null : MapearCorteDto(estadoCaja.UltimoCorteArqueo),
@@ -87,18 +90,22 @@ namespace SilogisApi.Services
             PeticionAbrirCajaTesoreriaDto peticion,
             UsuarioSistema usuario)
         {
-            if (peticion.FondoInicialEfectivoSoles < 0m || peticion.FondoInicialEfectivoSoles > MontoMaximoPermitido)
+            var fondoInicial = peticion.FondoInicialEfectivoSoles;
+            if (fondoInicial < 0m || fondoInicial > MontoMaximoPermitido || fondoInicial != decimal.Round(fondoInicial, 2))
             {
                 return ResultadoOperacionTesoreria<AperturaCajaTesoreriaDto>.Error(
                     StatusCodes.Status400BadRequest,
-                    "El fondo inicial en efectivo debe ser mayor o igual a S/ 0.00.");
+                    "El fondo inicial en efectivo debe estar entre S/ 0.00 y S/ 1,000,000.00 con un máximo de dos decimales.");
             }
 
-            if (peticion.FondoInicialEfectivoSoles != decimal.Round(peticion.FondoInicialEfectivoSoles, 2))
+            var observaciones = string.IsNullOrWhiteSpace(peticion.Observaciones)
+                ? null
+                : peticion.Observaciones.Trim();
+            if (observaciones is not null && observaciones.Length > 300)
             {
                 return ResultadoOperacionTesoreria<AperturaCajaTesoreriaDto>.Error(
                     StatusCodes.Status400BadRequest,
-                    "El fondo inicial debe expresarse con un máximo de dos decimales.");
+                    "Las observaciones de apertura no pueden superar 300 caracteres.");
             }
 
             var claveIdempotencia = NormalizarClaveIdempotencia(peticion.ClaveIdempotencia, out var errorClave);
@@ -137,15 +144,10 @@ namespace SilogisApi.Services
                     "No se puede abrir caja en un evento finalizado.");
             }
 
-            var observaciones = string.IsNullOrWhiteSpace(peticion.Observaciones)
-                ? null
-                : peticion.Observaciones.Trim();
-
-            var fondoInicial = decimal.Round(peticion.FondoInicialEfectivoSoles, 2);
             var ahora = DateTimeOffset.UtcNow;
             var rolEtiqueta = JerarquiaRoles.ObtenerEtiquetaRol(usuario.Rol);
+            AperturaCajaTesoreria nuevaApertura;
 
-            AperturaCajaTesoreria apertura;
             await using var transaccion = await _context.Database.BeginTransactionAsync();
             try
             {
@@ -157,11 +159,22 @@ namespace SilogisApi.Services
                         "El evento no fue encontrado.");
                 }
 
+                if (claveIdempotencia is not null)
+                {
+                    var existenteEnBloqueo = await _context.AperturasCajaTesoreria
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(a => a.EventoId == eventoId && a.ClaveIdempotencia == claveIdempotencia);
+                    if (existenteEnBloqueo is not null)
+                    {
+                        await transaccion.RollbackAsync();
+                        return ResultadoOperacionTesoreria<AperturaCajaTesoreriaDto>.Ok(MapearAperturaDto(existenteEnBloqueo));
+                    }
+                }
+
                 var aperturas = await _context.AperturasCajaTesoreria
                     .AsNoTracking()
                     .Where(a => a.EventoId == eventoId)
                     .ToListAsync();
-
                 var cortes = await _context.CortesCajaTesoreria
                     .AsNoTracking()
                     .Where(c => c.EventoId == eventoId)
@@ -172,39 +185,39 @@ namespace SilogisApi.Services
                 {
                     await transaccion.RollbackAsync();
                     return ResultadoOperacionTesoreria<AperturaCajaTesoreriaDto>.Error(
-                        StatusCodes.Status400BadRequest,
-                        "Ya existe una caja abierta para este evento. Realice un corte de cierre antes de abrir una nueva sesión.");
+                        StatusCodes.Status409Conflict,
+                        "Ya existe una caja abierta en este evento. Realice un corte de cierre antes de abrir una nueva caja.");
                 }
 
-                apertura = new AperturaCajaTesoreria
+                nuevaApertura = new AperturaCajaTesoreria
                 {
+                    EmpresaId = evento.EmpresaId,
                     EventoId = eventoId,
-                    FondoInicialEfectivoSoles = fondoInicial,
+                    FondoInicialEfectivoSoles = decimal.Round(fondoInicial, 2),
                     Observaciones = observaciones,
                     UsuarioResponsableId = usuario.Id,
-                    NombreUsuarioResponsable = usuario.NombreUsuario,
+                    NombreUsuarioResponsable = TruncarTexto(usuario.NombreUsuario, 50),
                     NombreCompletoResponsable = TruncarTexto(usuario.NombreCompleto, 120),
-                    RolResponsable = rolEtiqueta,
+                    RolResponsable = TruncarTexto(rolEtiqueta, 40),
                     FechaApertura = ahora,
                     ClaveIdempotencia = claveIdempotencia
                 };
 
-                _context.AperturasCajaTesoreria.Add(apertura);
+                _context.AperturasCajaTesoreria.Add(nuevaApertura);
                 await _context.SaveChangesAsync();
 
-                var detalle = observaciones is null
-                    ? $"Apertura de caja #{apertura.Id} con fondo inicial en efectivo de {FormatearSoles(fondoInicial)}."
-                    : $"Apertura de caja #{apertura.Id} con fondo inicial en efectivo de {FormatearSoles(fondoInicial)}. Nota: {observaciones}";
+                var detalle = $"Apertura de caja #{nuevaApertura.Id} con fondo inicial de {FormatearSoles(nuevaApertura.FondoInicialEfectivoSoles)}."
+                    + (observaciones is null ? string.Empty : $" Obs.: {observaciones}");
 
                 _context.BitacoraTesoreria.Add(CrearBitacora(
                     eventoId,
-                    apertura.Id,
+                    nuevaApertura.Id,
                     AccionesBitacoraTesoreria.AperturaCaja,
-                    "AperturaCaja",
-                    apertura.Id,
+                    "AperturaCajaTesoreria",
+                    nuevaApertura.Id,
                     null,
-                    fondoInicial,
-                    CatalogosTesoreria.MetodoEfectivo,
+                    nuevaApertura.FondoInicialEfectivoSoles,
+                    "Efectivo",
                     detalle,
                     usuario,
                     ahora));
@@ -212,18 +225,24 @@ namespace SilogisApi.Services
                 await _context.SaveChangesAsync();
                 await transaccion.CommitAsync();
             }
-            catch (DbUpdateException) when (claveIdempotencia is not null)
+            catch (DbUpdateException)
             {
                 await transaccion.RollbackAsync();
                 _context.ChangeTracker.Clear();
-                var existente = await _context.AperturasCajaTesoreria
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(a => a.EventoId == eventoId && a.ClaveIdempotencia == claveIdempotencia);
-                if (existente is not null)
+                if (claveIdempotencia is not null)
                 {
-                    return ResultadoOperacionTesoreria<AperturaCajaTesoreriaDto>.Ok(MapearAperturaDto(existente));
+                    var existente = await _context.AperturasCajaTesoreria
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(a => a.EventoId == eventoId && a.ClaveIdempotencia == claveIdempotencia);
+                    if (existente is not null)
+                    {
+                        return ResultadoOperacionTesoreria<AperturaCajaTesoreriaDto>.Ok(MapearAperturaDto(existente));
+                    }
                 }
-                throw;
+
+                return ResultadoOperacionTesoreria<AperturaCajaTesoreriaDto>.Error(
+                    StatusCodes.Status409Conflict,
+                    "Conflicto de concurrencia al abrir la caja. Actualice la vista e intente nuevamente.");
             }
             catch
             {
@@ -232,7 +251,7 @@ namespace SilogisApi.Services
             }
 
             return ResultadoOperacionTesoreria<AperturaCajaTesoreriaDto>.Ok(
-                MapearAperturaDto(apertura),
+                MapearAperturaDto(nuevaApertura),
                 StatusCodes.Status201Created);
         }
 
@@ -269,7 +288,10 @@ namespace SilogisApi.Services
             var analisis = MotorCalculoTesoreria.AnalizarMovimientos(movimientos);
             var estadoCaja = MotorCalculoTesoreria.CalcularEstadoCaja(aperturas, cortes);
             var previa = MotorCalculoTesoreria.CalcularPreviaCorte(aperturas, cortes, movimientos);
-            var efectivoCaja = CalcularEfectivoVisibleCaja(estadoCaja, previa, analisis);
+            var estadoEfectivo = evento.Estado == EstadoEvento.Finalizado
+                ? EstadoCajaTesoreria.Cerrada
+                : estadoCaja.Estado;
+            var efectivoCaja = previa.EfectivoEsperadoSoles;
 
             var ventasTaquilla = await _context.VentasTaquilla
                 .AsNoTracking()
@@ -285,7 +307,7 @@ namespace SilogisApi.Services
             return ResultadoOperacionTesoreria<ResumenTesoreriaDto>.Ok(new ResumenTesoreriaDto
             {
                 EventoId = eventoId,
-                EstadoCaja = estadoCaja.Estado,
+                EstadoCaja = estadoEfectivo,
                 AperturaActiva = estadoCaja.AperturaActiva is null ? null : MapearAperturaDto(estadoCaja.AperturaActiva),
                 FondoInicialEfectivoSoles = estadoCaja.FondoInicialEfectivoSoles,
                 TotalIngresosSoles = analisis.TotalIngresosVigentesSoles,
@@ -388,26 +410,41 @@ namespace SilogisApi.Services
                         "El evento no fue encontrado.");
                 }
 
-                var estadoCaja = await ObtenerEstadoCajaActualInternoAsync(eventoId);
-                if (estadoCaja.Estado != EstadoCajaTesoreria.Abierta || estadoCaja.AperturaActiva is null)
+                var aperturasMovimiento = await _context.AperturasCajaTesoreria
+                    .AsNoTracking()
+                    .Where(a => a.EventoId == eventoId)
+                    .ToListAsync();
+                var cortesMovimiento = await _context.CortesCajaTesoreria
+                    .AsNoTracking()
+                    .Where(c => c.EventoId == eventoId)
+                    .ToListAsync();
+                var estadoCajaMovimiento = MotorCalculoTesoreria.CalcularEstadoCaja(aperturasMovimiento, cortesMovimiento);
+                if (estadoCajaMovimiento.Estado != EstadoCajaTesoreria.Abierta || estadoCajaMovimiento.AperturaActiva is null)
                 {
                     await transaccion.RollbackAsync();
                     return ResultadoOperacionTesoreria<MovimientoTesoreriaDto>.Error(
                         StatusCodes.Status400BadRequest,
-                        estadoCaja.Estado == EstadoCajaTesoreria.Cerrada
-                            ? "La caja de tesorería está cerrada. Abra una nueva sesión de caja para registrar movimientos."
-                            : "Debe abrir su caja de tesorería antes de registrar ingresos o egresos.");
+                        "Debe abrir la caja del evento antes de registrar movimientos en tesorería.");
                 }
 
                 if (peticion.Tipo == TipoMovimientoTesoreria.Egreso)
                 {
-                    var saldoDisponible = await ObtenerSaldoDisponibleParaEgresosAsync(eventoId);
-                    if (!MotorCalculoTesoreria.TieneSaldoSuficienteParaEgreso(saldoDisponible, monto))
+                    var movimientosSaldo = await _context.MovimientosTesoreria
+                        .AsNoTracking()
+                        .Where(m => m.EventoId == eventoId)
+                        .ToListAsync();
+                    var analisisSaldo = MotorCalculoTesoreria.AnalizarMovimientos(movimientosSaldo);
+                    var disponiblePropios = decimal.Round(
+                        MotorCalculoTesoreria.CalcularSaldoDisponibleParaEgresos(analisisSaldo)
+                        + estadoCajaMovimiento.AperturaActiva.FondoInicialEfectivoSoles,
+                        2);
+
+                    if (!MotorCalculoTesoreria.TieneSaldoSuficienteParaEgreso(disponiblePropios, monto))
                     {
                         await transaccion.RollbackAsync();
                         return ResultadoOperacionTesoreria<MovimientoTesoreriaDto>.Error(
                             StatusCodes.Status400BadRequest,
-                            $"El egreso supera los fondos propios disponibles ({FormatearSoles(Math.Max(0m, saldoDisponible))}). Los fondos de apuestas y premios no están disponibles para Tesorería.");
+                            $"Saldo insuficiente en caja propia para registrar este egreso (disponible: {FormatearSoles(disponiblePropios)}).");
                     }
                 }
 
@@ -417,7 +454,7 @@ namespace SilogisApi.Services
                     Tipo = peticion.Tipo,
                     Naturaleza = NaturalezaMovimientoTesoreria.RegistroOriginal,
                     MovimientoOrigenId = null,
-                    AperturaCajaId = estadoCaja.AperturaActiva.Id,
+                    AperturaCajaId = estadoCajaMovimiento.AperturaActiva.Id,
                     Categoria = categoriaNormalizada,
                     Concepto = concepto,
                     MontoSoles = monto,
@@ -439,7 +476,7 @@ namespace SilogisApi.Services
 
                 _context.BitacoraTesoreria.Add(CrearBitacora(
                     eventoId,
-                    estadoCaja.AperturaActiva.Id,
+                    estadoCajaMovimiento.AperturaActiva.Id,
                     peticion.Tipo == TipoMovimientoTesoreria.Ingreso
                         ? AccionesBitacoraTesoreria.Ingreso
                         : AccionesBitacoraTesoreria.Egreso,
@@ -546,13 +583,21 @@ namespace SilogisApi.Services
                         "El evento no fue encontrado.");
                 }
 
-                var estadoCaja = await ObtenerEstadoCajaActualInternoAsync(eventoId);
-                if (estadoCaja.Estado != EstadoCajaTesoreria.Abierta || estadoCaja.AperturaActiva is null)
+                var aperturasMovimiento = await _context.AperturasCajaTesoreria
+                    .AsNoTracking()
+                    .Where(a => a.EventoId == eventoId)
+                    .ToListAsync();
+                var cortesMovimiento = await _context.CortesCajaTesoreria
+                    .AsNoTracking()
+                    .Where(c => c.EventoId == eventoId)
+                    .ToListAsync();
+                var estadoCajaMovimiento = MotorCalculoTesoreria.CalcularEstadoCaja(aperturasMovimiento, cortesMovimiento);
+                if (estadoCajaMovimiento.Estado != EstadoCajaTesoreria.Abierta || estadoCajaMovimiento.AperturaActiva is null)
                 {
                     await transaccion.RollbackAsync();
                     return ResultadoOperacionTesoreria<MovimientoTesoreriaDto>.Error(
                         StatusCodes.Status400BadRequest,
-                        "Debe tener su caja abierta para registrar una anulación en el historial.");
+                        "Debe abrir la caja del evento antes de registrar movimientos en tesorería.");
                 }
 
                 var movimientosEvento = await _context.MovimientosTesoreria
@@ -579,15 +624,19 @@ namespace SilogisApi.Services
                 }
 
                 var original = objetivo.Movimiento;
+
                 if (original.Tipo == TipoMovimientoTesoreria.Ingreso)
                 {
-                    var saldoDisponible = MotorCalculoTesoreria.CalcularSaldoDisponibleParaEgresos(analisis);
-                    if (saldoDisponible - original.MontoSoles < 0m)
+                    var disponiblePropios = decimal.Round(
+                        MotorCalculoTesoreria.CalcularSaldoDisponibleParaEgresos(analisis)
+                        + estadoCajaMovimiento.AperturaActiva.FondoInicialEfectivoSoles,
+                        2);
+                    if (!MotorCalculoTesoreria.TieneSaldoSuficienteParaEgreso(disponiblePropios, original.MontoSoles))
                     {
                         await transaccion.RollbackAsync();
                         return ResultadoOperacionTesoreria<MovimientoTesoreriaDto>.Error(
                             StatusCodes.Status400BadRequest,
-                            "No se puede anular este ingreso porque los fondos propios ya están comprometidos en egresos.");
+                            $"No es posible anular este ingreso porque parte de ese saldo ya fue utilizado en egresos vigentes (disponible actual: {FormatearSoles(disponiblePropios)}).");
                     }
                 }
 
@@ -598,7 +647,7 @@ namespace SilogisApi.Services
                     Tipo = original.Tipo,
                     Naturaleza = NaturalezaMovimientoTesoreria.Anulacion,
                     MovimientoOrigenId = original.Id,
-                    AperturaCajaId = estadoCaja.AperturaActiva.Id,
+                    AperturaCajaId = original.AperturaCajaId,
                     Categoria = original.Categoria,
                     Concepto = $"Anulación de movimiento #{original.Id}: {original.Concepto}"[..Math.Min(200, $"Anulación de movimiento #{original.Id}: {original.Concepto}".Length)],
                     MontoSoles = original.MontoSoles,
@@ -619,7 +668,7 @@ namespace SilogisApi.Services
 
                 _context.BitacoraTesoreria.Add(CrearBitacora(
                     eventoId,
-                    estadoCaja.AperturaActiva.Id,
+                    original.AperturaCajaId,
                     AccionesBitacoraTesoreria.AnulacionMovimiento,
                     "MovimientoTesoreria",
                     asientoAnulacion.Id,
@@ -751,13 +800,21 @@ namespace SilogisApi.Services
                         "El evento no fue encontrado.");
                 }
 
-                var estadoCaja = await ObtenerEstadoCajaActualInternoAsync(eventoId);
-                if (estadoCaja.Estado != EstadoCajaTesoreria.Abierta || estadoCaja.AperturaActiva is null)
+                var aperturasMovimiento = await _context.AperturasCajaTesoreria
+                    .AsNoTracking()
+                    .Where(a => a.EventoId == eventoId)
+                    .ToListAsync();
+                var cortesMovimiento = await _context.CortesCajaTesoreria
+                    .AsNoTracking()
+                    .Where(c => c.EventoId == eventoId)
+                    .ToListAsync();
+                var estadoCajaMovimiento = MotorCalculoTesoreria.CalcularEstadoCaja(aperturasMovimiento, cortesMovimiento);
+                if (estadoCajaMovimiento.Estado != EstadoCajaTesoreria.Abierta || estadoCajaMovimiento.AperturaActiva is null)
                 {
                     await transaccion.RollbackAsync();
                     return ResultadoOperacionTesoreria<MovimientoTesoreriaDto>.Error(
                         StatusCodes.Status400BadRequest,
-                        "Debe tener su caja abierta para registrar una corrección en el historial.");
+                        "Debe abrir la caja del evento antes de registrar movimientos en tesorería.");
                 }
 
                 var movimientosEvento = await _context.MovimientosTesoreria
@@ -799,16 +856,23 @@ namespace SilogisApi.Services
                         "Modifique al menos un dato respecto al movimiento original para registrar una corrección.");
                 }
 
-                var saldoDisponible = MotorCalculoTesoreria.CalcularSaldoDisponibleParaEgresos(analisis);
-                var saldoProyectado = saldoDisponible
-                    - CalcularImpactoSaldoDisponible(original.Tipo, original.MontoSoles)
-                    + CalcularImpactoSaldoDisponible(peticion.Tipo, montoNuevo);
-                if (saldoProyectado < 0m)
+                var disponiblePropios = decimal.Round(
+                    MotorCalculoTesoreria.CalcularSaldoDisponibleParaEgresos(analisis)
+                    + estadoCajaMovimiento.AperturaActiva.FondoInicialEfectivoSoles,
+                    2);
+                var impactoOriginal = original.Tipo == TipoMovimientoTesoreria.Ingreso
+                    ? original.MontoSoles
+                    : -original.MontoSoles;
+                var impactoNuevo = peticion.Tipo == TipoMovimientoTesoreria.Ingreso
+                    ? montoNuevo
+                    : -montoNuevo;
+                var saldoResultante = decimal.Round(disponiblePropios - impactoOriginal + impactoNuevo, 2);
+                if (saldoResultante < 0m)
                 {
                     await transaccion.RollbackAsync();
                     return ResultadoOperacionTesoreria<MovimientoTesoreriaDto>.Error(
                         StatusCodes.Status400BadRequest,
-                        "La corrección dejaría un saldo propio negativo. No se pueden usar fondos de apuestas ni premios.");
+                        $"La corrección dejaría el saldo disponible de caja propia en negativo ({FormatearSoles(saldoResultante)}).");
                 }
 
                 asientoCorreccion = new MovimientoTesoreria
@@ -817,7 +881,7 @@ namespace SilogisApi.Services
                     Tipo = peticion.Tipo,
                     Naturaleza = NaturalezaMovimientoTesoreria.Correccion,
                     MovimientoOrigenId = original.Id,
-                    AperturaCajaId = estadoCaja.AperturaActiva.Id,
+                    AperturaCajaId = original.AperturaCajaId ?? estadoCajaMovimiento.AperturaActiva.Id,
                     Categoria = categoriaNormalizada,
                     Concepto = conceptoNuevo,
                     MontoSoles = montoNuevo,
@@ -838,7 +902,7 @@ namespace SilogisApi.Services
 
                 _context.BitacoraTesoreria.Add(CrearBitacora(
                     eventoId,
-                    estadoCaja.AperturaActiva.Id,
+                    original.AperturaCajaId,
                     AccionesBitacoraTesoreria.CorreccionMovimiento,
                     "MovimientoTesoreria",
                     asientoCorreccion.Id,
@@ -909,11 +973,11 @@ namespace SilogisApi.Services
 
         public async Task<ResultadoOperacionTesoreria<PreviaCorteCajaDto>> ObtenerPreviaCorteAsync(int eventoId)
         {
-            var eventoExiste = await _context.EventosGallera
+            var evento = await _context.EventosGallera
                 .AsNoTracking()
-                .AnyAsync(e => e.Id == eventoId);
+                .FirstOrDefaultAsync(e => e.Id == eventoId);
 
-            if (!eventoExiste)
+            if (evento is null)
             {
                 return ResultadoOperacionTesoreria<PreviaCorteCajaDto>.Error(
                     StatusCodes.Status404NotFound,
@@ -935,12 +999,16 @@ namespace SilogisApi.Services
                 .Where(m => m.EventoId == eventoId)
                 .ToListAsync();
 
+            var estadoCaja = MotorCalculoTesoreria.CalcularEstadoCaja(aperturas, cortes);
             var previa = MotorCalculoTesoreria.CalcularPreviaCorte(aperturas, cortes, movimientos);
+            var estadoEfectivo = evento.Estado == EstadoEvento.Finalizado
+                ? EstadoCajaTesoreria.Cerrada
+                : estadoCaja.Estado;
 
             return ResultadoOperacionTesoreria<PreviaCorteCajaDto>.Ok(new PreviaCorteCajaDto
             {
                 EventoId = eventoId,
-                EstadoCaja = previa.EstadoCaja,
+                EstadoCaja = estadoEfectivo,
                 AperturaCajaId = previa.AperturaCajaId,
                 FechaInicioPeriodo = previa.FechaInicioPeriodo,
                 SaldoInicialEfectivoSoles = previa.SaldoInicialEfectivoSoles,
@@ -1066,9 +1134,7 @@ namespace SilogisApi.Services
                     await transaccion.RollbackAsync();
                     return ResultadoOperacionTesoreria<CorteCajaTesoreriaDto>.Error(
                         StatusCodes.Status400BadRequest,
-                        estadoCaja.Estado == EstadoCajaTesoreria.Cerrada
-                            ? "La caja ya se encuentra cerrada. Abra una nueva sesión antes de registrar otro corte."
-                            : "Debe abrir su caja de tesorería antes de registrar un corte de caja.");
+                        "Debe existir una caja abierta antes de registrar un corte.");
                 }
 
                 var previa = MotorCalculoTesoreria.CalcularPreviaCorte(aperturas, cortes, movimientos);
@@ -1088,7 +1154,7 @@ namespace SilogisApi.Services
                 {
                     EventoId = eventoId,
                     TipoCorte = peticion.TipoCorte,
-                    AperturaCajaId = estadoCaja.AperturaActiva.Id,
+                    AperturaCajaId = estadoCaja.AperturaActiva?.Id,
                     CorteOrigenId = null,
                     SaldoInicialSoles = previa.SaldoInicialEfectivoSoles,
                     IngresosEfectivoPeriodoSoles = previa.IngresosEfectivoPeriodoSoles,
@@ -1124,7 +1190,7 @@ namespace SilogisApi.Services
 
                 _context.BitacoraTesoreria.Add(CrearBitacora(
                     eventoId,
-                    estadoCaja.AperturaActiva.Id,
+                    estadoCaja.AperturaActiva?.Id,
                     peticion.TipoCorte == TipoCorteCajaTesoreria.Cierre
                         ? AccionesBitacoraTesoreria.CorteCierre
                         : AccionesBitacoraTesoreria.CorteParcial,
@@ -1388,10 +1454,17 @@ namespace SilogisApi.Services
                 .Select(g => new { g.Id, g.EstadoSanitario })
                 .ToListAsync();
 
-            var recaudacionInscripciones = decimal.Round(gallos.Count * evento.TarifaInscripcionSoles, 2);
+            var pagosInscripcion = await _context.PagosInscripcion
+                .AsNoTracking()
+                .Where(p => p.EventoId == eventoId)
+                .Select(p => p.TotalSoles)
+                .ToListAsync();
+            var recaudacionInscripciones = pagosInscripcion.Count > 0
+                ? decimal.Round(pagosInscripcion.Sum(), 2)
+                : decimal.Round(gallos.Count * evento.TarifaInscripcionSoles, 2);
             var porcentajePozo = evento.PorcentajePozoPremios is > 0m and <= 100m
                 ? evento.PorcentajePozoPremios
-                : 70m;
+                : 50m;
             var pozoPremios = decimal.Round(recaudacionInscripciones * porcentajePozo / 100m, 2);
 
             // 3. Apuestas (solo lectura)
@@ -1666,21 +1739,6 @@ namespace SilogisApi.Services
             });
         }
 
-        private async Task<EstadoCajaCalculado> ObtenerEstadoCajaActualInternoAsync(int eventoId)
-        {
-            var aperturas = await _context.AperturasCajaTesoreria
-                .AsNoTracking()
-                .Where(a => a.EventoId == eventoId)
-                .ToListAsync();
-
-            var cortes = await _context.CortesCajaTesoreria
-                .AsNoTracking()
-                .Where(c => c.EventoId == eventoId)
-                .ToListAsync();
-
-            return MotorCalculoTesoreria.CalcularEstadoCaja(aperturas, cortes);
-        }
-
         private async Task<MovimientoTesoreriaDto> MapearMovimientoIndividualAsync(int eventoId, int movimientoId)
         {
             var movimientos = await _context.MovimientosTesoreria
@@ -1760,19 +1818,6 @@ namespace SilogisApi.Services
             }
 
             return decimal.Round(pendiente, 2);
-        }
-
-        private static decimal CalcularEfectivoVisibleCaja(
-            EstadoCajaCalculado estadoCaja,
-            PreviaCorteCajaCalculada previa,
-            AnalisisMovimientosTesoreria analisis)
-        {
-            return estadoCaja.Estado switch
-            {
-                EstadoCajaTesoreria.Abierta => previa.EfectivoEsperadoSoles,
-                EstadoCajaTesoreria.Cerrada => estadoCaja.UltimoCorteCierre?.EfectivoContadoSoles ?? 0m,
-                _ => analisis.SaldoEfectivoMovimientosSoles
-            };
         }
 
         private static string? ValidarDatosMovimiento(
@@ -1866,22 +1911,6 @@ namespace SilogisApi.Services
             return limpio.Length <= longitudMaxima ? limpio : limpio[..longitudMaxima];
         }
 
-        private async Task<decimal> ObtenerSaldoDisponibleParaEgresosAsync(int eventoId)
-        {
-            var movimientos = await _context.MovimientosTesoreria
-                .AsNoTracking()
-                .Where(m => m.EventoId == eventoId)
-                .ToListAsync();
-            var analisis = MotorCalculoTesoreria.AnalizarMovimientos(movimientos);
-
-            return MotorCalculoTesoreria.CalcularSaldoDisponibleParaEgresos(analisis);
-        }
-
-        private static decimal CalcularImpactoSaldoDisponible(TipoMovimientoTesoreria tipo, decimal monto)
-        {
-            return tipo == TipoMovimientoTesoreria.Ingreso ? monto : -monto;
-        }
-
         private static string? NormalizarClaveIdempotencia(string? clave, out string? error)
         {
             error = null;
@@ -1960,9 +1989,9 @@ namespace SilogisApi.Services
                 MetodoPago = metodoPago,
                 Detalle = detalleAjustado,
                 UsuarioResponsableId = usuario.Id,
-                NombreUsuarioResponsable = usuario.NombreUsuario,
-                NombreCompletoResponsable = usuario.NombreCompleto,
-                RolResponsable = JerarquiaRoles.ObtenerEtiquetaRol(usuario.Rol),
+                NombreUsuarioResponsable = TruncarTexto(usuario.NombreUsuario, 50),
+                NombreCompletoResponsable = TruncarTexto(usuario.NombreCompleto, 120),
+                RolResponsable = TruncarTexto(JerarquiaRoles.ObtenerEtiquetaRol(usuario.Rol), 40),
                 FechaRegistro = fechaRegistro
             };
         }

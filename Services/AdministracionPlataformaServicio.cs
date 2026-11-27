@@ -78,15 +78,18 @@ namespace SilogisApi.Services
 
         private readonly ApplicationDbContext _contexto;
         private readonly IMemoryCache _memoria;
+        private readonly IAutenticacionServicio? _autenticacionServicio;
         private readonly string _whatsappSoporte;
 
         public AdministracionPlataformaServicio(
             ApplicationDbContext contexto,
             IMemoryCache memoria,
-            IConfiguration configuracion)
+            IConfiguration configuracion,
+            IAutenticacionServicio? autenticacionServicio = null)
         {
             _contexto = contexto;
             _memoria = memoria;
+            _autenticacionServicio = autenticacionServicio;
             _whatsappSoporte = configuracion["Seguridad:WhatsappSoportePlataforma"]?.Trim()
                 is { Length: > 0 } numero
                 ? numero
@@ -422,6 +425,7 @@ namespace SilogisApi.Services
                 throw new InvalidOperationException("Ingrese un correo electrónico válido.");
             }
 
+            var versionAnterior = usuario.VersionSesion;
             usuario.NombreCompleto = nombreCompleto;
             usuario.DocumentoIdentidad = docLimpio;
             usuario.Telefono = telLimpio;
@@ -448,7 +452,7 @@ namespace SilogisApi.Services
             });
 
             await _contexto.SaveChangesAsync();
-            InvalidarCacheUsuario(usuario);
+            InvalidarCacheUsuario(usuario, versionAnterior);
 
             return await ObtenerPersonaPorIdAsync(usuario.Id);
         }
@@ -478,6 +482,7 @@ namespace SilogisApi.Services
                 return null;
             }
 
+            var versionAnterior = usuario.VersionSesion;
             var ahoraOffset = DateTimeOffset.UtcNow;
             usuario.SuspendidoPorPlataforma = peticion.Suspendido;
             usuario.MotivoSuspensionPlataforma = peticion.Suspendido ? motivo : null;
@@ -512,7 +517,7 @@ namespace SilogisApi.Services
             });
 
             await _contexto.SaveChangesAsync();
-            InvalidarCacheUsuario(usuario);
+            InvalidarCacheUsuario(usuario, versionAnterior);
 
             return await ObtenerPersonaPorIdAsync(usuario.Id);
         }
@@ -542,10 +547,11 @@ namespace SilogisApi.Services
                 return null;
             }
 
+            var versionAnterior = usuario.VersionSesion;
             usuario.Activo = peticion.Activo;
             if (!peticion.Activo)
             {
-                usuario.VersionSesion = Math.Max(1, usuario.VersionSesion) + 1;
+            usuario.VersionSesion = Math.Max(1, usuario.VersionSesion) + 1;
             usuario.DispositivoSesionActivaId = null;
             usuario.EtiquetaDispositivoActivo = null;
             usuario.UltimaActividadSesionUtc = null;
@@ -576,7 +582,7 @@ namespace SilogisApi.Services
             });
 
             await _contexto.SaveChangesAsync();
-            InvalidarCacheUsuario(usuario);
+            InvalidarCacheUsuario(usuario, versionAnterior);
 
             return await ObtenerPersonaPorIdAsync(usuario.Id);
         }
@@ -588,9 +594,11 @@ namespace SilogisApi.Services
             int usuarioId,
             PeticionRestablecerClavePersonaPlataformaDto peticion)
         {
-            if (string.IsNullOrWhiteSpace(peticion.NuevaClave) || peticion.NuevaClave.Length < 6)
+            if (string.IsNullOrWhiteSpace(peticion.NuevaClave)
+                || peticion.NuevaClave.Length < 6
+                || peticion.NuevaClave.Length > 128)
             {
-                throw new InvalidOperationException("La nueva contraseña debe tener al menos 6 caracteres.");
+                throw new InvalidOperationException("La nueva contraseña debe tener entre 6 y 128 caracteres.");
             }
 
             var usuario = await _contexto.UsuariosSistema
@@ -605,6 +613,7 @@ namespace SilogisApi.Services
                 return false;
             }
 
+            var versionAnterior = usuario.VersionSesion;
             CrearHashClave(peticion.NuevaClave, out var hash, out var salt);
             usuario.ClaveHash = hash;
             usuario.ClaveSalt = salt;
@@ -640,7 +649,7 @@ namespace SilogisApi.Services
             });
 
             await _contexto.SaveChangesAsync();
-            InvalidarCacheUsuario(usuario);
+            InvalidarCacheUsuario(usuario, versionAnterior);
             return true;
         }
 
@@ -687,7 +696,7 @@ namespace SilogisApi.Services
             });
 
             await _contexto.SaveChangesAsync();
-            InvalidarCacheUsuario(usuario);
+            InvalidarCacheUsuario(usuario, usuario.VersionSesion);
 
             return new RespuestaCodigoRecuperacionDto
             {
@@ -716,6 +725,7 @@ namespace SilogisApi.Services
                 return null;
             }
 
+            var versionAnterior = usuario.VersionSesion;
             usuario.VersionSesion = Math.Max(1, usuario.VersionSesion) + 1;
             usuario.DispositivoSesionActivaId = null;
             usuario.EtiquetaDispositivoActivo = null;
@@ -748,7 +758,7 @@ namespace SilogisApi.Services
             });
 
             await _contexto.SaveChangesAsync();
-            InvalidarCacheUsuario(usuario);
+            InvalidarCacheUsuario(usuario, versionAnterior);
 
             return await ObtenerPersonaPorIdAsync(usuario.Id);
         }
@@ -938,10 +948,24 @@ namespace SilogisApi.Services
             }
         }
 
-        private void InvalidarCacheUsuario(UsuarioSistema usuario)
+        private void InvalidarCacheUsuario(UsuarioSistema usuario, int versionSesion)
         {
-            var clave = $"sesion-usuario:{usuario.EmpresaId}:{usuario.Id}:{usuario.NombreUsuario}";
-            _memoria.Remove(clave);
+            var versionSegura = versionSesion > 0 ? versionSesion : 1;
+            if (_autenticacionServicio is not null)
+            {
+                _autenticacionServicio.InvalidarCacheSesionUsuario(
+                    usuario.EmpresaId,
+                    usuario.Id,
+                    usuario.NombreUsuario,
+                    versionSegura);
+                return;
+            }
+
+            _memoria.Remove(AutenticacionServicio.ObtenerClaveCacheUsuario(
+                usuario.EmpresaId,
+                usuario.Id,
+                usuario.NombreUsuario,
+                versionSegura));
         }
 
         private static void ValidarContactoPeruano(
@@ -975,9 +999,7 @@ namespace SilogisApi.Services
 
         private static void CrearHashClave(string clave, out string claveHash, out string claveSalt)
         {
-            using var hmac = new HMACSHA512();
-            claveSalt = Convert.ToBase64String(hmac.Key);
-            claveHash = Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(clave)));
+            AutenticacionServicio.CrearHashClaveSeguro(clave, out claveHash, out claveSalt);
         }
     }
 }

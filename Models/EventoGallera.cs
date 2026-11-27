@@ -67,7 +67,7 @@ namespace SilogisApi.Models
         public decimal PorcentajeComisionEmpate { get; set; } = 5m; // Comision en caso de empate o anulacion (5%)
 
         [Range(1, 100)]
-        public decimal PorcentajePozoPremios { get; set; } = 70m; // Porcentaje de inscripciones destinado al pozo de premios
+        public decimal PorcentajePozoPremios { get; set; } = 50m; // Porcentaje de inscripciones destinado al premio del torneo
 
         [Range(300, 600)]
         public int DuracionVentanaApuestasSegundos { get; set; } = 300; // Plazo de 5 a 10 minutos para registro de apuestas por pelea
@@ -84,6 +84,16 @@ namespace SilogisApi.Models
         public bool TvPublicaRevocada { get; set; } = false;
 
         public DateTimeOffset? FechaRevocacionTv { get; set; }
+
+        /// <summary>
+        /// Indica si el coliseo autoriza listar el evento en la portada anónima pública.
+        /// </summary>
+        public bool VisibleEnPortada { get; set; } = false;
+
+        /// <summary>
+        /// Indica si el código público de TV puede enlazarse desde la portada pública (opt-in explícito).
+        /// </summary>
+        public bool CompartirTvEnPortada { get; set; } = false;
 
         [StringLength(500)]
         public string? Observaciones { get; set; }

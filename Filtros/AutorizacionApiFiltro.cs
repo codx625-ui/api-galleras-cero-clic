@@ -150,7 +150,7 @@ namespace SilogisApi.Filtros
 
             if (JerarquiaRoles.EsRolDirectivo(usuario.Rol) && !esLectura)
             {
-                var esControladorOperativo = controladorNombre is "Taquilla" or "Galpones" or "Gallos" or "Cotejo" or "Peleas" or "Apuestas" or "Tesoreria" or "CortesCaja";
+                var esControladorOperativo = controladorNombre is "Taquilla" or "Galpones" or "Gallos" or "PagosInscripcion" or "Cotejo" or "Peleas" or "Apuestas" or "Tesoreria" or "CortesCaja";
                 if (esControladorOperativo
                     && string.Equals(modoAdmin, "supervision", StringComparison.OrdinalIgnoreCase))
                 {
