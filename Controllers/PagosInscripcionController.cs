@@ -68,11 +68,7 @@ namespace SilogisApi.Controllers
                 .GroupBy(g => g.GalponId)
                 .ToDictionary(g => g.Key, g => g.Select(x => x.NumeroAnillo).ToList());
 
-            var pagosDto = pagos.Select(p => MapearPagoDto(
-                p,
-                p.Galpon,
-                mapaAnillos.TryGetValue(p.GalponId, out var anillos) ? anillos : new List<string>()
-            )).ToList();
+            var pagosDto = MapearPagosDto(pagos, mapaAnillos);
 
             var recaudacionPorMetodo = pagos
                 .GroupBy(p => string.IsNullOrWhiteSpace(p.MetodoPago) ? "Efectivo" : p.MetodoPago.Trim())
@@ -149,8 +145,11 @@ namespace SilogisApi.Controllers
                     .FirstOrDefaultAsync(p => p.EventoId == peticion.EventoId && p.ClaveIdempotencia == claveIdempotencia);
                 if (pagoExistente is not null)
                 {
-                    var anillosExistente = await ObtenerAnillosGalponAsync(peticion.EventoId, galpon.Id);
-                    return Ok(MapearPagoDto(pagoExistente, galpon, anillosExistente));
+                    if (!await CoincideSolicitudPagoAsync(pagoExistente, galpon, peticion))
+                    {
+                        return Conflict(new { mensaje = "La clave de cobro ya fue utilizada con datos distintos. Revise el historial antes de intentar nuevamente." });
+                    }
+                    return Ok(await ObtenerPagoDtoAsync(pagoExistente, galpon));
                 }
             }
 
@@ -160,6 +159,7 @@ namespace SilogisApi.Controllers
                 : null;
 
             PagoInscripcion pago;
+            GalloCombate? nuevoGallo = null;
             try
             {
                 if (usarTransaccion)
@@ -171,6 +171,23 @@ namespace SilogisApi.Controllers
                         .FirstOrDefaultAsync();
                 }
 
+                var eventoBloqueado = await _context.EventosGallera
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(e => e.Id == peticion.EventoId);
+                if (eventoBloqueado is null)
+                {
+                    if (transaccion is not null) await transaccion.RollbackAsync();
+                    return NotFound(new { mensaje = "Evento no encontrado." });
+                }
+                if (eventoBloqueado.Estado == EstadoEvento.Finalizado
+                    || (peticion.GalloPorRegistrar is not null
+                        && eventoBloqueado.Estado == EstadoEvento.InscripcionCerrada))
+                {
+                    if (transaccion is not null) await transaccion.RollbackAsync();
+                    return BadRequest(new { mensaje = "No se puede cobrar o inscribir gallos porque el evento ya cerró la operación correspondiente." });
+                }
+                evento = eventoBloqueado;
+
                 if (claveIdempotencia is not null)
                 {
                     var pagoExistenteEnBloqueo = await _context.PagosInscripcion
@@ -178,18 +195,40 @@ namespace SilogisApi.Controllers
                         .FirstOrDefaultAsync(p => p.EventoId == peticion.EventoId && p.ClaveIdempotencia == claveIdempotencia);
                     if (pagoExistenteEnBloqueo is not null)
                     {
+                        if (!await CoincideSolicitudPagoAsync(pagoExistenteEnBloqueo, galpon, peticion))
+                        {
+                            if (transaccion is not null) await transaccion.RollbackAsync();
+                            return Conflict(new { mensaje = "La clave de cobro ya fue utilizada con datos distintos. Revise el historial antes de intentar nuevamente." });
+                        }
                         if (transaccion is not null)
                         {
                             await transaccion.RollbackAsync();
                         }
-                        var anillosExistente = await ObtenerAnillosGalponAsync(peticion.EventoId, galpon.Id);
-                        return Ok(MapearPagoDto(pagoExistenteEnBloqueo, galpon, anillosExistente));
+                        return Ok(await ObtenerPagoDtoAsync(pagoExistenteEnBloqueo, galpon));
                     }
                 }
 
                 var cantidadPagadaGalpon = await _context.PagosInscripcion
                     .Where(p => p.EventoId == peticion.EventoId && p.GalponId == galpon.Id)
                     .SumAsync(p => (int?)p.CantidadGallos) ?? 0;
+
+                var cantidadRegistradaGalpon = await _context.GallosCombate
+                    .CountAsync(g => g.EventoId == peticion.EventoId && g.GalponId == galpon.Id);
+                var cantidadPendienteGalpon = Math.Max(0, cantidadRegistradaGalpon - cantidadPagadaGalpon);
+                var cantidadEsperadaCobro = cantidadPendienteGalpon
+                    + (peticion.GalloPorRegistrar is null ? 0 : 1);
+
+                if (cantidadEsperadaCobro <= 0)
+                {
+                    if (transaccion is not null) await transaccion.RollbackAsync();
+                    return BadRequest(new { mensaje = "No hay gallos pendientes de pago. Registre el pesaje del nuevo gallo para cobrar su tarifa antes de inscribirlo." });
+                }
+
+                if (peticion.CantidadGallos != cantidadEsperadaCobro)
+                {
+                    if (transaccion is not null) await transaccion.RollbackAsync();
+                    return BadRequest(new { mensaje = $"Debe cobrar exactamente {cantidadEsperadaCobro} gallo(s): los pendientes de pago" + (peticion.GalloPorRegistrar is null ? "." : " y el nuevo gallo que se está inscribiendo.") });
+                }
 
                 var documentoDuenio = galpon.DocumentoIdentidad?.Trim();
                 var cantidadPagadaPersona = !string.IsNullOrWhiteSpace(documentoDuenio)
@@ -200,6 +239,13 @@ namespace SilogisApi.Controllers
                         .SumAsync(p => (int?)p.CantidadGallos) ?? 0
                     : cantidadPagadaGalpon;
 
+                var cantidadRegistradaPersona = !string.IsNullOrWhiteSpace(documentoDuenio)
+                    ? await _context.GallosCombate.CountAsync(g =>
+                        g.EventoId == peticion.EventoId
+                        && g.Galpon != null
+                        && g.Galpon.DocumentoIdentidad == documentoDuenio)
+                    : cantidadRegistradaGalpon;
+
                 var errorPago = ReglasInscripcion.ValidarPagoInscripcion(
                     peticion.CantidadGallos,
                     cantidadPagadaGalpon,
@@ -207,7 +253,7 @@ namespace SilogisApi.Controllers
                     peticion.MetodoPago,
                     peticion.NumeroComprobante,
                     peticion.Observaciones,
-                    cantidadMinimaRequerida: 1,
+                    cantidadMinimaRequerida: cantidadEsperadaCobro,
                     documentoIdentidad: documentoDuenio);
                 if (errorPago is not null)
                 {
@@ -216,6 +262,81 @@ namespace SilogisApi.Controllers
                         await transaccion.RollbackAsync();
                     }
                     return BadRequest(new { mensaje = errorPago });
+                }
+
+                if (peticion.GalloPorRegistrar is not null)
+                {
+                    var gallo = peticion.GalloPorRegistrar;
+                    var anillo = gallo.NumeroAnillo?.Trim().ToUpperInvariant() ?? string.Empty;
+                    var pluma = gallo.ColorPluma?.Trim() ?? string.Empty;
+                    var arma = gallo.TipoArma?.Trim() ?? string.Empty;
+                    var motivo = gallo.MotivoObservacion?.Trim();
+
+                    if (string.IsNullOrWhiteSpace(anillo) || anillo.Length > 40)
+                    {
+                        if (transaccion is not null) await transaccion.RollbackAsync();
+                        return BadRequest(new { mensaje = "El número de anillo es obligatorio y no debe superar los 40 caracteres." });
+                    }
+                    if (gallo.PesoGramos < 100m || gallo.PesoGramos > 10000m)
+                    {
+                        if (transaccion is not null) await transaccion.RollbackAsync();
+                        return BadRequest(new { mensaje = "El peso debe estar entre 100 y 10,000 gramos." });
+                    }
+                    if (pluma.Length > 60 || arma.Length > 60 || (motivo?.Length ?? 0) > 200)
+                    {
+                        if (transaccion is not null) await transaccion.RollbackAsync();
+                        return BadRequest(new { mensaje = "Los datos sanitarios, de pluma o arma superan el largo máximo permitido." });
+                    }
+                    if (!Enum.IsDefined(gallo.EstadoSanitario))
+                    {
+                        if (transaccion is not null) await transaccion.RollbackAsync();
+                        return BadRequest(new { mensaje = "El estado sanitario indicado no es válido." });
+                    }
+                    if ((gallo.EstadoSanitario == EstadoSanitarioGallo.Observado
+                        || gallo.EstadoSanitario == EstadoSanitarioGallo.Rechazado)
+                        && string.IsNullOrWhiteSpace(motivo))
+                    {
+                        if (transaccion is not null) await transaccion.RollbackAsync();
+                        return BadRequest(new { mensaje = "Indique el motivo al marcar un gallo como observado o rechazado." });
+                    }
+
+                    var cupoPersona = ReglasInscripcion.ValidarCupoGallosPersona(
+                        cantidadActualGalpon: cantidadRegistradaGalpon,
+                        cantidadActualPersonaEvento: cantidadRegistradaPersona,
+                        cantidadNueva: 1,
+                        documentoIdentidad: documentoDuenio);
+                    if (cupoPersona is not null)
+                    {
+                        if (transaccion is not null) await transaccion.RollbackAsync();
+                        return BadRequest(new { mensaje = cupoPersona });
+                    }
+
+                    var anilloDuplicado = await _context.GallosCombate
+                        .AnyAsync(g => g.EventoId == peticion.EventoId
+                            && g.NumeroAnillo.ToUpper() == anillo);
+                    if (anilloDuplicado)
+                    {
+                        if (transaccion is not null) await transaccion.RollbackAsync();
+                        return BadRequest(new { mensaje = $"El número de anillo '{anillo}' ya fue registrado en este evento." });
+                    }
+
+                    nuevoGallo = new GalloCombate
+                    {
+                        EventoId = peticion.EventoId,
+                        GalponId = galpon.Id,
+                        NumeroAnillo = anillo,
+                        PesoGramos = decimal.Round(gallo.PesoGramos, 2),
+                        ColorPluma = string.IsNullOrWhiteSpace(pluma) ? "Giro" : pluma,
+                        TipoArma = string.IsNullOrWhiteSpace(arma) ? "Carey" : arma,
+                        EstadoSanitario = gallo.EstadoSanitario,
+                        MotivoObservacion = string.IsNullOrWhiteSpace(motivo) ? null : motivo,
+                        CasillaJaula = string.Empty,
+                        FechaPesaje = DateTimeOffset.UtcNow
+                    };
+                    _context.GallosCombate.Add(nuevoGallo);
+                    await _context.SaveChangesAsync();
+                    nuevoGallo.CasillaJaula = nuevoGallo.Id.ToString("D4");
+                    await _context.SaveChangesAsync();
                 }
 
                 var metodoNormalizado = ReglasInscripcion.NormalizarMetodoPagoInscripcion(peticion.MetodoPago)!;
@@ -274,8 +395,15 @@ namespace SilogisApi.Controllers
                     .FirstOrDefaultAsync(p => p.EventoId == peticion.EventoId && p.ClaveIdempotencia == claveIdempotencia);
                 if (existenteConcurrente is not null)
                 {
-                    var anillosConcurrente = await ObtenerAnillosGalponAsync(peticion.EventoId, galpon.Id);
-                    return Ok(MapearPagoDto(existenteConcurrente, galpon, anillosConcurrente));
+                    var galponConcurrente = await _context.Galpones
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(g => g.Id == peticion.GalponId && g.EventoId == peticion.EventoId);
+                    if (galponConcurrente is null
+                        || !await CoincideSolicitudPagoAsync(existenteConcurrente, galponConcurrente, peticion))
+                    {
+                        return Conflict(new { mensaje = "La clave de cobro ya fue utilizada con datos distintos. Revise el historial antes de intentar nuevamente." });
+                    }
+                    return Ok(await ObtenerPagoDtoAsync(existenteConcurrente, galpon));
                 }
 
                 throw;
@@ -290,10 +418,13 @@ namespace SilogisApi.Controllers
             }
 
             _transmisionesTorneo.Publicar(peticion.EventoId, "GalponActualizada", galpon.Id);
+            if (nuevoGallo is not null)
+            {
+                _transmisionesTorneo.Publicar(peticion.EventoId, "GalloActualizado", nuevoGallo.Id);
+            }
             _transmisionesTorneo.Publicar(peticion.EventoId, "TesoreriaActualizada");
 
-            var anillos = await ObtenerAnillosGalponAsync(peticion.EventoId, galpon.Id);
-            return Ok(MapearPagoDto(pago, galpon, anillos));
+            return Ok(await ObtenerPagoDtoAsync(pago, galpon));
         }
 
         private async Task<List<string>> ObtenerAnillosGalponAsync(int eventoId, int galponId)
@@ -338,6 +469,91 @@ namespace SilogisApi.Controllers
                 Pais = galpon?.Pais ?? "Perú",
                 AnillosGallos = anillosGallos
             };
+        }
+
+        private async Task<PagoInscripcionDto> ObtenerPagoDtoAsync(PagoInscripcion pago, Galpon galpon)
+        {
+            var pagosGalpon = await _context.PagosInscripcion
+                .AsNoTracking()
+                .Include(p => p.Galpon)
+                .Where(p => p.EventoId == pago.EventoId && p.GalponId == pago.GalponId)
+                .OrderBy(p => p.Id)
+                .ToListAsync();
+            var anillos = await ObtenerAnillosGalponAsync(pago.EventoId, pago.GalponId);
+            var mapeados = MapearPagosDto(pagosGalpon, new Dictionary<int, List<string>>
+            {
+                [pago.GalponId] = anillos
+            });
+            return mapeados.FirstOrDefault(p => p.Id == pago.Id)
+                ?? MapearPagoDto(pago, galpon, new List<string>());
+        }
+
+        private async Task<bool> CoincideSolicitudPagoAsync(
+            PagoInscripcion pago,
+            Galpon galpon,
+            PeticionRegistrarPagoInscripcionDto peticion)
+        {
+            var metodo = ReglasInscripcion.NormalizarMetodoPagoInscripcion(peticion.MetodoPago);
+            var comprobante = metodo == "Efectivo" || string.IsNullOrWhiteSpace(peticion.NumeroComprobante)
+                ? null
+                : peticion.NumeroComprobante.Trim();
+            var observaciones = string.IsNullOrWhiteSpace(peticion.Observaciones)
+                ? null
+                : peticion.Observaciones.Trim();
+
+            if (pago.EventoId != peticion.EventoId
+                || pago.GalponId != peticion.GalponId
+                || pago.CantidadGallos != peticion.CantidadGallos
+                || !string.Equals(pago.MetodoPago, metodo, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(pago.NumeroComprobante, comprobante, StringComparison.Ordinal)
+                || !string.Equals(pago.Observaciones, observaciones, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (peticion.GalloPorRegistrar is null) return true;
+
+            var solicitado = peticion.GalloPorRegistrar;
+            var anillo = solicitado.NumeroAnillo?.Trim().ToUpperInvariant();
+            var galloRegistrado = await _context.GallosCombate
+                .AsNoTracking()
+                .FirstOrDefaultAsync(g => g.EventoId == peticion.EventoId
+                    && g.GalponId == galpon.Id
+                    && g.NumeroAnillo.ToUpper() == anillo);
+
+            return galloRegistrado is not null
+                && galloRegistrado.PesoGramos == decimal.Round(solicitado.PesoGramos, 2)
+                && string.Equals(galloRegistrado.ColorPluma, solicitado.ColorPluma?.Trim(), StringComparison.Ordinal)
+                && string.Equals(galloRegistrado.TipoArma, solicitado.TipoArma?.Trim(), StringComparison.Ordinal)
+                && galloRegistrado.EstadoSanitario == solicitado.EstadoSanitario
+                && string.Equals(galloRegistrado.MotivoObservacion, solicitado.MotivoObservacion?.Trim(), StringComparison.Ordinal);
+        }
+
+        private static List<PagoInscripcionDto> MapearPagosDto(
+            IReadOnlyCollection<PagoInscripcion> pagos,
+            IReadOnlyDictionary<int, List<string>> anillosPorGalpon)
+        {
+            var pagosPorId = new Dictionary<int, PagoInscripcionDto>();
+            foreach (var grupo in pagos.GroupBy(p => p.GalponId))
+            {
+                var anillos = anillosPorGalpon.TryGetValue(grupo.Key, out var lista)
+                    ? lista
+                    : new List<string>();
+                var indiceAnillo = 0;
+                foreach (var pago in grupo.OrderBy(p => p.Id))
+                {
+                    var anillosTicket = anillos
+                        .Skip(indiceAnillo)
+                        .Take(pago.CantidadGallos)
+                        .ToList();
+                    indiceAnillo += pago.CantidadGallos;
+                    pagosPorId[pago.Id] = MapearPagoDto(pago, pago.Galpon, anillosTicket);
+                }
+            }
+
+            return pagos
+                .Select(p => pagosPorId[p.Id])
+                .ToList();
         }
 
         private async Task<UsuarioSistema?> ValidarUsuarioAsync()

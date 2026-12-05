@@ -134,6 +134,30 @@ builder.Services.Configure<ForwardedHeadersOptions>(opciones =>
             }
         }
     }
+
+    var redesConfiables = builder.Configuration
+        .GetSection("Seguridad:RedesConfiables")
+        .Get<string[]>()
+        ?.Where(r => !string.IsNullOrWhiteSpace(r))
+        .ToArray();
+
+    if (redesConfiables is { Length: > 0 })
+    {
+        foreach (var red in redesConfiables)
+        {
+            var partes = red.Trim().Split('/', 2, StringSplitOptions.TrimEntries);
+            if (
+                partes.Length == 2
+                && System.Net.IPAddress.TryParse(partes[0], out var ipRed)
+                && int.TryParse(partes[1], out var longitudPrefijo)
+                && longitudPrefijo >= 0
+                && longitudPrefijo <= (ipRed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32)
+            )
+            {
+                opciones.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(ipRed, longitudPrefijo));
+            }
+        }
+    }
 });
 
 var limiteInicioSesion = Math.Clamp(
@@ -335,7 +359,6 @@ using (var scope = app.Services.CreateScope())
                         "Telefono",
                         "Ciudad",
                         "Pais",
-                        "FotoUrl",
                         "Suspendida",
                         "MotivoSuspension",
                         "FechaSuspension",
@@ -351,7 +374,6 @@ using (var scope = app.Services.CreateScope())
                         t."Telefono",
                         t."Ciudad",
                         t."Pais",
-                        t."FotoUrl",
                         t."Suspendida",
                         t."MotivoSuspension",
                         t."FechaSuspension",
@@ -990,6 +1012,33 @@ using (var scope = app.Services.CreateScope())
             await context.Database.ExecuteSqlRawAsync(sqlMigracion);
         }
 
+        using (var flujoMigracion = typeof(Program).Assembly.GetManifestResourceStream(
+            "SilogisApi.Migraciones.AgregarUsuarioComunYSolicitudDuenio.sql")
+            ?? throw new InvalidOperationException("No se encontró la migración de usuarios comunes y solicitud de dueño."))
+        using (var lectorMigracion = new StreamReader(flujoMigracion))
+        {
+            var sqlMigracion = await lectorMigracion.ReadToEndAsync();
+            await context.Database.ExecuteSqlRawAsync(sqlMigracion);
+        }
+
+        using (var flujoMigracion = typeof(Program).Assembly.GetManifestResourceStream(
+            "SilogisApi.Migraciones.AmpliarDatosSolicitudDuenio.sql")
+            ?? throw new InvalidOperationException("No se encontró la migración de datos de solicitud de dueño."))
+        using (var lectorMigracion = new StreamReader(flujoMigracion))
+        {
+            var sqlMigracion = await lectorMigracion.ReadToEndAsync();
+            await context.Database.ExecuteSqlRawAsync(sqlMigracion);
+        }
+
+        using (var flujoMigracion = typeof(Program).Assembly.GetManifestResourceStream(
+            "SilogisApi.Migraciones.ConfigurarContactosSoportePlataforma.sql")
+            ?? throw new InvalidOperationException("No se encontró la migración de contactos de soporte de la plataforma."))
+        using (var lectorMigracion = new StreamReader(flujoMigracion))
+        {
+            var sqlMigracion = await lectorMigracion.ReadToEndAsync();
+            await context.Database.ExecuteSqlRawAsync(sqlMigracion);
+        }
+
         // Esquema para ActasDepuracionDatos y soporte seguro de depuración controlada dentro de transacción autorizada
         await context.Database.ExecuteSqlRawAsync(
             """
@@ -1157,10 +1206,7 @@ else
                 logger.LogError(error, "Error interno no controlado en {Ruta}", contexto.Request.Path);
             }
 
-            var esErrorBaseDatosTransitorio =
-                error is Npgsql.NpgsqlException
-                || error?.InnerException is Npgsql.NpgsqlException
-                || error?.InnerException?.InnerException is Npgsql.NpgsqlException;
+            var esErrorBaseDatosTransitorio = EsErrorBaseDatosTransitorio(error);
 
             contexto.Response.StatusCode = esErrorBaseDatosTransitorio
                 ? StatusCodes.Status503ServiceUnavailable
@@ -1175,6 +1221,25 @@ else
         });
     });
     app.UseHsts();
+    if (builder.Configuration.GetValue<bool?>("Seguridad:ExigirHttpsEnProduccion") ?? false)
+    {
+        app.Use(async (contexto, siguiente) =>
+        {
+            var esRutaSalud = contexto.Request.Path.StartsWithSegments("/health");
+            if (!esRutaSalud && !contexto.Request.IsHttps)
+            {
+                contexto.Response.StatusCode = StatusCodes.Status426UpgradeRequired;
+                contexto.Response.ContentType = "application/json; charset=utf-8";
+                await contexto.Response.WriteAsJsonAsync(new
+                {
+                    mensaje = "Esta API requiere conexión cifrada HTTPS o un proxy TLS confiable."
+                });
+                return;
+            }
+
+            await siguiente();
+        });
+    }
     if (builder.Configuration.GetValue<bool?>("Seguridad:ForzarHttps") ?? true)
     {
         app.UseHttpsRedirection();
@@ -1188,8 +1253,6 @@ app.Use(async (contexto, siguiente) =>
 {
     var cabeceras = contexto.Response.Headers;
     var ruta = contexto.Request.Path;
-    var esFotoGalpon = ruta.StartsWithSegments("/api/galpones")
-        && ruta.Value?.EndsWith("/foto", StringComparison.OrdinalIgnoreCase) == true;
 
     cabeceras["X-Content-Type-Options"] = "nosniff";
     cabeceras["X-Frame-Options"] = "DENY";
@@ -1197,7 +1260,7 @@ app.Use(async (contexto, siguiente) =>
     cabeceras["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()";
     cabeceras["Cross-Origin-Opener-Policy"] = "same-origin";
 
-    if (ruta.StartsWithSegments("/api") && !esFotoGalpon)
+    if (ruta.StartsWithSegments("/api"))
     {
         cabeceras["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
         cabeceras.CacheControl = "no-store, no-cache, must-revalidate";
@@ -1231,18 +1294,98 @@ app.Lifetime.ApplicationStarted.Register(() =>
 });
 
 app.MapGet("/health/live", () => Results.Ok(new { estado = "Activo" }));
-app.MapGet("/health/ready", async (ApplicationDbContext contexto, CancellationToken cancelar) =>
+app.MapGet("/health/ready", async (ApplicationDbContext contexto, ILogger<Program> logger, CancellationToken cancelar) =>
 {
     try
     {
-        return await contexto.Database.CanConnectAsync(cancelar)
-            ? Results.Ok(new { estado = "Disponible" })
-            : Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        if (!await contexto.Database.CanConnectAsync(cancelar))
+        {
+            return Results.Json(
+                new { estado = "NoDisponible", motivo = "Sin conexión a la base de datos." },
+                statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
+        if (contexto.Database.IsNpgsql())
+        {
+            var conexion = contexto.Database.GetDbConnection();
+            if (conexion.State != System.Data.ConnectionState.Open)
+            {
+                await conexion.OpenAsync(cancelar);
+            }
+
+            await using var comando = conexion.CreateCommand();
+            comando.CommandText = """
+                SELECT COUNT(*)::int
+                FROM (VALUES
+                    ('EmpresasColiseo'),
+                    ('UsuariosSistema'),
+                    ('EventosGallera'),
+                    ('Galpones'),
+                    ('GallosCombate'),
+                    ('PeleasCombate'),
+                    ('VentasTaquilla'),
+                    ('MovimientosTesoreria'),
+                    ('PagosInscripcion'),
+                    ('ActasDepuracionDatos')
+                ) AS requeridas(tabla)
+                WHERE to_regclass('public."' || requeridas.tabla || '"') IS NULL;
+                """;
+            var resultado = await comando.ExecuteScalarAsync(cancelar);
+            var tablasFaltantes = Convert.ToInt32(resultado ?? 0);
+            if (tablasFaltantes > 0)
+            {
+                logger.LogError(
+                    "La verificación de disponibilidad detectó {TablasFaltantes} tablas requeridas ausentes en PostgreSQL.",
+                    tablasFaltantes);
+                return Results.Json(
+                    new { estado = "NoDisponible", motivo = "Esquema incompleto en la base de datos." },
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+        }
+
+        return Results.Ok(new { estado = "Disponible" });
     }
-    catch (Exception)
+    catch (Exception ex)
     {
-        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        logger.LogError(ex, "Error al verificar disponibilidad de la base de datos en /health/ready.");
+        return Results.Json(
+            new { estado = "NoDisponible", motivo = "Error al verificar la base de datos." },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
     }
 });
 
 app.Run();
+
+static bool EsErrorBaseDatosTransitorio(Exception? error)
+{
+    for (var actual = error; actual is not null; actual = actual.InnerException)
+    {
+        if (actual is Npgsql.PostgresException pgEx)
+        {
+            var codigo = pgEx.SqlState ?? string.Empty;
+            // Solo saturación, apagado temporal, interrupción de red o bloqueos recuperables
+            return codigo.StartsWith("08", StringComparison.Ordinal)
+                || codigo is "40001" or "40P01"
+                    or "53000" or "53100" or "53200" or "53300" or "53400"
+                    or "57P01" or "57P02" or "57P03";
+        }
+
+        if (actual is Npgsql.NpgsqlException npgsqlEx)
+        {
+            if (npgsqlEx.IsTransient
+                || npgsqlEx.InnerException is TimeoutException
+                    or System.Net.Sockets.SocketException
+                    or IOException)
+            {
+                return true;
+            }
+        }
+
+        if (actual is TimeoutException)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}

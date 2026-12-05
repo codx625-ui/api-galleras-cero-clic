@@ -25,7 +25,6 @@ namespace SilogisApi.Models
         public string NombreDuenio { get; init; } = string.Empty;
         public string Ciudad { get; init; } = string.Empty;
         public string Pais { get; init; } = string.Empty;
-        public string? FotoUrl { get; init; }
         public int PeleasDisputadas { get; set; }
         public int PeleasGanadas { get; set; }
         public int PeleasEmpatadas { get; set; }
@@ -213,8 +212,7 @@ namespace SilogisApi.Models
         public static List<ElementoClasificacionCalculada> CalcularLeaderboard(
             EventoGallera evento,
             IReadOnlyList<Galpon> galpones,
-            IReadOnlyList<PeleaCombate> peleasOficialesFinalizadas,
-            Func<Galpon, string?>? resolverFotoUrl = null)
+            IReadOnlyList<PeleaCombate> peleasOficialesFinalizadas)
         {
             var elementos = galpones.Select(t => new ElementoClasificacionCalculada
             {
@@ -222,8 +220,7 @@ namespace SilogisApi.Models
                 NombreGalpon = t.NombreGalpon,
                 NombreDuenio = t.NombreDuenio,
                 Ciudad = t.Ciudad,
-                Pais = t.Pais,
-                FotoUrl = resolverFotoUrl is not null ? resolverFotoUrl(t) : t.FotoUrl
+                Pais = t.Pais
             }).ToList();
 
             var porGalpon = elementos.ToDictionary(e => e.GalponId);

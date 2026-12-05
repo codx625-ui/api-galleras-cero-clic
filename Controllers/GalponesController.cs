@@ -30,53 +30,6 @@ namespace SilogisApi.Controllers
             _transmisionesApuestas = transmisionesApuestas;
         }
 
-        [AllowAnonymous]
-        [HttpGet("{id:int}/foto")]
-        public async Task<IActionResult> ObtenerFoto(int id, [FromQuery] string? v = null)
-        {
-            var registro = await _context.Galpones
-                .IgnoreQueryFilters()
-                .AsNoTracking()
-                .Where(t => t.Id == id)
-                .Select(t => new
-                {
-                    t.EmpresaId,
-                    t.FotoUrl,
-                    TvRevocada = t.Evento != null && t.Evento.TvPublicaRevocada
-                })
-                .FirstOrDefaultAsync();
-
-            var decodificada = UtilidadesFotos.DecodificarDataUrl(registro?.FotoUrl);
-            if (registro is null || decodificada is null)
-            {
-                return NotFound();
-            }
-
-            var huellaReal = UtilidadesFotos.CalcularHuellaCorta(registro.FotoUrl!);
-            var usuarioFoto = await ValidarUsuarioAsync();
-            var autorizadoPorToken = usuarioFoto is not null && usuarioFoto.EmpresaId == registro.EmpresaId;
-
-            if (!autorizadoPorToken && (registro.TvRevocada || !string.Equals(v?.Trim(), huellaReal, StringComparison.Ordinal)))
-            {
-                return NotFound();
-            }
-
-            var etag = $"\"galpon-{id}-{huellaReal}\"";
-            if (Request.Headers.IfNoneMatch.Contains(etag))
-            {
-                return StatusCode(StatusCodes.Status304NotModified);
-            }
-
-            Response.Headers.ETag = etag;
-            Response.Headers["X-Content-Type-Options"] = "nosniff";
-            Response.Headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
-            Response.Headers.CacheControl = autorizadoPorToken
-                ? "private, max-age=300, must-revalidate"
-                : "public, max-age=300, must-revalidate";
-
-            return File(decodificada.Value.Datos, decodificada.Value.TipoContenido);
-        }
-
         [RolesPermitidos(
             RolUsuario.Administrador,
             RolUsuario.MesaInscripcionBalanza,
@@ -192,12 +145,6 @@ namespace SilogisApi.Controllers
                 return BadRequest("Las inscripciones para este evento ya se encuentran cerradas.");
             }
 
-            var errorFoto = UtilidadesFotos.ValidarFotoUrlEntrada(peticion.FotoUrl);
-            if (errorFoto is not null)
-            {
-                return BadRequest(errorFoto);
-            }
-
             await using var transaccion = await _context.Database.BeginTransactionAsync();
             try
             {
@@ -209,6 +156,18 @@ namespace SilogisApi.Controllers
                         .AsNoTracking()
                         .FirstOrDefaultAsync();
                 }
+
+                var eventoBloqueado = await _context.EventosGallera
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(e => e.Id == peticion.EventoId);
+                if (eventoBloqueado is null
+                    || eventoBloqueado.Estado == EstadoEvento.InscripcionCerrada
+                    || eventoBloqueado.Estado == EstadoEvento.Finalizado)
+                {
+                    await transaccion.RollbackAsync();
+                    return BadRequest("Las inscripciones para este evento ya se encuentran cerradas.");
+                }
+                evento = eventoBloqueado;
 
                 var cantidadGallosPersona = string.IsNullOrWhiteSpace(documento)
                     ? 0
@@ -250,6 +209,12 @@ namespace SilogisApi.Controllers
                 string? claveIdempotenciaPago = null;
                 var cantidadGallosPagoInicial = peticion.GallosIniciales.Count;
 
+                if (peticion.PagoInicial.CantidadGallos != peticion.GallosIniciales.Count)
+                {
+                    await transaccion.RollbackAsync();
+                    return BadRequest("La cantidad cobrada debe coincidir exactamente con los gallos inscritos.");
+                }
+
                 if (peticion.PagoInicial is not null)
                 {
                     claveIdempotenciaPago = string.IsNullOrWhiteSpace(peticion.PagoInicial.ClaveIdempotencia)
@@ -277,6 +242,15 @@ namespace SilogisApi.Controllers
                             if (galponExistente is not null)
                             {
                                 await transaccion.RollbackAsync();
+                                if (!CoincideSolicitudInscripcionInicial(
+                                    pagoDuplicado,
+                                    galponExistente,
+                                    peticion,
+                                    documento,
+                                    telefono))
+                                {
+                                    return Conflict("La clave de inscripción ya fue utilizada con datos distintos. Revise el historial antes de intentar nuevamente.");
+                                }
                                 return Ok(galponExistente);
                             }
                         }
@@ -327,7 +301,6 @@ namespace SilogisApi.Controllers
                     Telefono = telefono,
                     Ciudad = peticion.Ciudad.Trim(),
                     Pais = string.IsNullOrWhiteSpace(peticion.Pais) ? "Perú" : peticion.Pais.Trim(),
-                    FotoUrl = string.IsNullOrWhiteSpace(peticion.FotoUrl) ? null : peticion.FotoUrl.Trim(),
                     Suspendida = false,
                     FechaRegistro = DateTimeOffset.UtcNow
                 };
@@ -357,7 +330,7 @@ namespace SilogisApi.Controllers
                     gallo.CasillaJaula = gallo.Id.ToString("D4");
                 }
 
-                if (peticion.PagoInicial is not null && metodoPagoInicial is not null)
+                if (metodoPagoInicial is not null)
                 {
                     var tarifaUnitaria = decimal.Round(evento.TarifaInscripcionSoles, 2);
                     var totalPago = decimal.Round(tarifaUnitaria * cantidadGallosPagoInicial, 2);
@@ -393,10 +366,7 @@ namespace SilogisApi.Controllers
 
                 _transmisionesTorneo.Publicar(nuevaGalpon.EventoId, "GalponActualizada", nuevaGalpon.Id);
                 _transmisionesTorneo.Publicar(nuevaGalpon.EventoId, "GalloActualizado");
-                if (peticion.PagoInicial is not null)
-                {
-                    _transmisionesTorneo.Publicar(nuevaGalpon.EventoId, "TesoreriaActualizada");
-                }
+                _transmisionesTorneo.Publicar(nuevaGalpon.EventoId, "TesoreriaActualizada");
                 _transmisionesApuestas.Publicar(nuevaGalpon.EventoId, "PadronActualizado");
 
                 return CreatedAtAction(nameof(ObtenerPorId), new { id = nuevaGalpon.Id }, nuevaGalpon);
@@ -523,26 +493,12 @@ namespace SilogisApi.Controllers
                 return BadRequest("El país no puede superar los 80 caracteres.");
             }
 
-            if (!string.IsNullOrWhiteSpace(galpon.FotoUrl))
-            {
-                var errorFotoActualizar = UtilidadesFotos.ValidarFotoUrlEntrada(galpon.FotoUrl);
-                if (errorFotoActualizar is not null)
-                {
-                    return BadRequest(errorFotoActualizar);
-                }
-            }
-
             existente.NombreGalpon = galpon.NombreGalpon.Trim();
             existente.NombreDuenio = galpon.NombreDuenio.Trim();
             existente.DocumentoIdentidad = documento;
             existente.Telefono = telefono;
             existente.Ciudad = galpon.Ciudad.Trim();
             existente.Pais = paisLimpio;
-            if (!string.IsNullOrWhiteSpace(galpon.FotoUrl))
-            {
-                existente.FotoUrl = galpon.FotoUrl.Trim();
-            }
-
             await _context.SaveChangesAsync();
             _transmisionesTorneo.Publicar(existente.EventoId, "GalponActualizada", existente.Id);
             return NoContent();
@@ -632,6 +588,60 @@ namespace SilogisApi.Controllers
             _transmisionesTorneo.Publicar(eventoId, "GalponActualizada");
             _transmisionesTorneo.Publicar(eventoId, "GalloActualizado");
             return NoContent();
+        }
+
+        private static bool CoincideSolicitudInscripcionInicial(
+            PagoInscripcion pago,
+            Galpon galpon,
+            PeticionRegistrarGalponDto peticion,
+            string? documento,
+            string? telefono)
+        {
+            var metodo = ReglasInscripcion.NormalizarMetodoPagoInscripcion(
+                peticion.PagoInicial.MetodoPago);
+            var comprobante = metodo == "Efectivo"
+                || string.IsNullOrWhiteSpace(peticion.PagoInicial.NumeroComprobante)
+                    ? null
+                    : peticion.PagoInicial.NumeroComprobante.Trim();
+            var observaciones = string.IsNullOrWhiteSpace(peticion.PagoInicial.Observaciones)
+                ? null
+                : peticion.PagoInicial.Observaciones.Trim();
+
+            if (pago.EventoId != peticion.EventoId
+                || pago.CantidadGallos != peticion.GallosIniciales.Count
+                || pago.CantidadGallos != peticion.PagoInicial.CantidadGallos
+                || !string.Equals(pago.MetodoPago, metodo, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(pago.NumeroComprobante, comprobante, StringComparison.Ordinal)
+                || !string.Equals(pago.Observaciones, observaciones, StringComparison.Ordinal)
+                || !string.Equals(galpon.NombreGalpon, peticion.NombreGalpon.Trim(), StringComparison.Ordinal)
+                || !string.Equals(galpon.NombreDuenio, peticion.NombreDuenio.Trim(), StringComparison.Ordinal)
+                || !string.Equals(galpon.DocumentoIdentidad, documento, StringComparison.Ordinal)
+                || !string.Equals(galpon.Telefono, telefono, StringComparison.Ordinal)
+                || !string.Equals(galpon.Ciudad, peticion.Ciudad.Trim(), StringComparison.Ordinal)
+                || !string.Equals(galpon.Pais, string.IsNullOrWhiteSpace(peticion.Pais) ? "Perú" : peticion.Pais.Trim(), StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var gallosExistentes = galpon.Gallos.OrderBy(g => g.Id).ToList();
+            if (gallosExistentes.Count != peticion.GallosIniciales.Count) return false;
+
+            for (var indice = 0; indice < gallosExistentes.Count; indice++)
+            {
+                var existente = gallosExistentes[indice];
+                var solicitado = peticion.GallosIniciales[indice];
+                if (!string.Equals(existente.NumeroAnillo, solicitado.NumeroAnillo.Trim().ToUpperInvariant(), StringComparison.Ordinal)
+                    || existente.PesoGramos != decimal.Round(solicitado.PesoGramos, 2)
+                    || !string.Equals(existente.ColorPluma, string.IsNullOrWhiteSpace(solicitado.ColorPluma) ? "Giro" : solicitado.ColorPluma.Trim(), StringComparison.Ordinal)
+                    || !string.Equals(existente.TipoArma, string.IsNullOrWhiteSpace(solicitado.TipoArma) ? "Carey" : solicitado.TipoArma.Trim(), StringComparison.Ordinal)
+                    || existente.EstadoSanitario != solicitado.EstadoSanitario
+                    || !string.Equals(existente.MotivoObservacion, solicitado.MotivoObservacion?.Trim(), StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private async Task<UsuarioSistema?> ValidarUsuarioAsync()

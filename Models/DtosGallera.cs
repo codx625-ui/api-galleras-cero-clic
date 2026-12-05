@@ -98,10 +98,9 @@ namespace SilogisApi.Models
         public string Ciudad { get; set; } = "Lima";
         [StringLength(50)]
         public string Pais { get; set; } = "Perú";
-        [StringLength(500000)]
-        public string? FotoUrl { get; set; }
         public List<PeticionGalloInicialDto> GallosIniciales { get; set; } = new();
-        public PeticionPagoInicialInscripcionDto? PagoInicial { get; set; }
+        [Required]
+        public PeticionPagoInicialInscripcionDto PagoInicial { get; set; } = new();
     }
 
     public class PeticionRegistrarPagoInscripcionDto
@@ -121,6 +120,7 @@ namespace SilogisApi.Models
         public string? Observaciones { get; set; }
         [StringLength(80)]
         public string? ClaveIdempotencia { get; set; }
+        public PeticionGalloInicialDto? GalloPorRegistrar { get; set; }
     }
 
     public class PagoInscripcionDto
@@ -250,7 +250,6 @@ namespace SilogisApi.Models
         public string NombreDuenio { get; set; } = string.Empty;
         public string Ciudad { get; set; } = string.Empty;
         public string Pais { get; set; } = string.Empty;
-        public string? FotoUrl { get; set; }
         public int PeleasDisputadas { get; set; }
         public int PeleasGanadas { get; set; }
         public int PeleasEmpatadas { get; set; }
@@ -269,7 +268,6 @@ namespace SilogisApi.Models
         public int NumeroPelea { get; set; }
         public string NombreGalponGanadora { get; set; } = string.Empty;
         public string NombreDuenio { get; set; } = string.Empty;
-        public string? FotoUrl { get; set; }
         public int DuracionSegundos { get; set; }
         public string DuracionFormateada { get; set; } = "00:00";
         public string MotivoFin { get; set; } = string.Empty;
@@ -906,6 +904,33 @@ namespace SilogisApi.Models
         public string? CorreoElectronico { get; set; }
     }
 
+    public class PeticionActualizarSolicitudDuenioDto
+    {
+        [Required]
+        [RegularExpression(@"^\d{8}$", ErrorMessage = "El DNI debe tener exactamente 8 dígitos.")]
+        public string DocumentoIdentidad { get; set; } = string.Empty;
+
+        [Required]
+        [RegularExpression(@"^9\d{8}$", ErrorMessage = "El celular debe tener 9 dígitos e iniciar con 9.")]
+        public string Telefono { get; set; } = string.Empty;
+
+        [Required]
+        [StringLength(150, MinimumLength = 3)]
+        public string NombreComercial { get; set; } = string.Empty;
+
+        [StringLength(80)]
+        public string Ciudad { get; set; } = "Lima";
+
+        [RegularExpression(@"^\d{11}$", ErrorMessage = "El RUC debe tener exactamente 11 dígitos.")]
+        public string? Ruc { get; set; }
+
+        [RegularExpression(@"^9\d{8}$", ErrorMessage = "El celular de contacto debe tener 9 dígitos e iniciar con 9.")]
+        public string? TelefonoEmpresa { get; set; }
+
+        [StringLength(300)]
+        public string? NotaSolicitudDuenio { get; set; }
+    }
+
     public class PeticionCambiarMiClaveDto
     {
         [Required]
@@ -1130,7 +1155,6 @@ namespace SilogisApi.Models
         public int NumeroPelea { get; set; }
         public string NombreGalpon { get; set; } = string.Empty;
         public string NombreDuenio { get; set; } = string.Empty;
-        public string? FotoUrl { get; set; }
         public int DuracionSegundos { get; set; }
         public string DuracionFormateada { get; set; } = "00:00";
         public string MotivoFinEtiqueta { get; set; } = string.Empty;
@@ -1235,7 +1259,6 @@ namespace SilogisApi.Models
         public string NombreDuenio { get; set; } = string.Empty;
         public string Ciudad { get; set; } = string.Empty;
         public string Pais { get; set; } = string.Empty;
-        public string? FotoUrl { get; set; }
     }
 
     public class ElementoRankingTvPublicoDto
@@ -1246,7 +1269,6 @@ namespace SilogisApi.Models
         public string NombreDuenio { get; set; } = string.Empty;
         public string Ciudad { get; set; } = string.Empty;
         public string Pais { get; set; } = string.Empty;
-        public string? FotoUrl { get; set; }
         public int PeleasDisputadas { get; set; }
         public int PeleasGanadas { get; set; }
         public int PeleasEmpatadas { get; set; }

@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.RegularExpressions;
 using SilogisApi.Models;
 
 namespace SilogisApi.Services
@@ -8,14 +7,10 @@ namespace SilogisApi.Services
     /// Convierte la instantánea interna de la TV en el contrato público de la pantalla por evento.
     /// Solo copia campos permitidos (lista blanca) y sanea cada texto antes de exponerlo.
     /// </summary>
-    public static partial class MapeadorTvPublica
+    public static class MapeadorTvPublica
     {
         private const int LongitudMaximaNombre = 150;
         private const int LongitudMaximaCorta = 80;
-
-        // Única forma de foto admitida: la URL ligera interna generada por UtilidadesFotos.
-        [GeneratedRegex("^/api/galpones/[0-9]{1,10}/foto\\?v=[0-9a-f]{12}\\z", RegexOptions.CultureInvariant)]
-        private static partial Regex PatronFotoSegura();
 
         public static bool EstaFinalizadoORevocado(DatosTvEnVivoDto interno)
         {
@@ -82,7 +77,6 @@ namespace SilogisApi.Services
                     NumeroPelea = interno.PeleaMasRapida.NumeroPelea,
                     NombreGalpon = SanearTexto(interno.PeleaMasRapida.NombreGalpon, LongitudMaximaNombre),
                     NombreDuenio = SanearTexto(interno.PeleaMasRapida.NombreDuenio, LongitudMaximaNombre),
-                    FotoUrl = SanearFoto(interno.PeleaMasRapida.FotoUrl),
                     DuracionSegundos = Math.Max(0, interno.PeleaMasRapida.DuracionSegundos),
                     DuracionFormateada = SanearTexto(interno.PeleaMasRapida.DuracionFormateada, 12),
                     MotivoFinEtiqueta = SanearTexto(interno.PeleaMasRapida.MotivoFinEtiqueta, LongitudMaximaCorta),
@@ -119,7 +113,6 @@ namespace SilogisApi.Services
                         NombreDuenio = SanearTexto(elemento.NombreDuenio, LongitudMaximaNombre),
                         Ciudad = SanearTexto(elemento.Ciudad, LongitudMaximaCorta),
                         Pais = SanearTexto(elemento.Pais, LongitudMaximaCorta),
-                        FotoUrl = SanearFoto(elemento.FotoUrl),
                         PeleasDisputadas = Math.Max(0, elemento.PeleasDisputadas),
                         PeleasGanadas = Math.Max(0, elemento.PeleasGanadas),
                         PeleasEmpatadas = Math.Max(0, elemento.PeleasEmpatadas),
@@ -261,21 +254,9 @@ namespace SilogisApi.Services
                         NombreGalpon = SanearTexto(galpon.NombreGalpon, LongitudMaximaNombre),
                         NombreDuenio = SanearTexto(galpon.NombreDuenio, LongitudMaximaNombre),
                         Ciudad = SanearTexto(galpon.Ciudad, LongitudMaximaCorta),
-                        Pais = SanearTexto(galpon.Pais, LongitudMaximaCorta),
-                        FotoUrl = SanearFoto(galpon.FotoUrl)
+                        Pais = SanearTexto(galpon.Pais, LongitudMaximaCorta)
                     }
             };
-        }
-
-        private static string? SanearFoto(string? fotoUrl)
-        {
-            if (string.IsNullOrWhiteSpace(fotoUrl))
-            {
-                return null;
-            }
-
-            var limpia = fotoUrl.Trim();
-            return PatronFotoSegura().IsMatch(limpia) ? limpia : null;
         }
 
         /// <summary>

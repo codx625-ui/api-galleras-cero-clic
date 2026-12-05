@@ -95,6 +95,32 @@ namespace SilogisApi.Filtros
                 return;
             }
 
+            // Muro cortafuegos para UsuarioComun: solo puede consultar su estado, contacto de plataforma y perfil propio.
+            if (usuario.Rol == RolUsuario.UsuarioComun)
+            {
+                _contextoEmpresa.Establecer(0, usuario.Id, usuario.Rol);
+                var controladorPermitidoUsuarioComun =
+                    string.Equals(controladorNombre, "Autenticacion", StringComparison.OrdinalIgnoreCase)
+                    || (string.Equals(controladorNombre, "Usuarios", StringComparison.OrdinalIgnoreCase)
+                        && (contexto.HttpContext.Request.Path.Value ?? string.Empty)
+                            .StartsWith("/api/usuarios/mi-", StringComparison.OrdinalIgnoreCase));
+
+                if (!controladorPermitidoUsuarioComun)
+                {
+                    contexto.Result = new ObjectResult(
+                        new
+                        {
+                            mensaje = "Tu cuenta está registrada como Usuario común pendiente de asignación. Contacta al dueño de la plataforma."
+                        })
+                    {
+                        StatusCode = StatusCodes.Status403Forbidden
+                    };
+                    return;
+                }
+
+                return;
+            }
+
             if (string.Equals(controladorNombre, "AdministracionPlataforma", StringComparison.OrdinalIgnoreCase))
             {
                 contexto.Result = new ObjectResult(

@@ -95,14 +95,6 @@ namespace SilogisApi.Services
 
                 await transaccion.CommitAsync();
 
-                foreach (var gallo in candidatos)
-                {
-                    if (gallo.Galpon is not null)
-                    {
-                        gallo.Galpon.FotoUrl = null;
-                    }
-                }
-
                 var gallosPorId = candidatos.ToDictionary(g => g.Id);
                 foreach (var pelea in peleasGeneradas)
                 {
@@ -243,7 +235,7 @@ namespace SilogisApi.Services
                 await _context.SaveChangesAsync();
                 await transaccion.CommitAsync();
 
-                LimpiarFotosParaRespuestaLigera(galloRojo, galloAzul);
+                LimpiarDatosContactoParaRespuestaLigera(galloRojo, galloAzul);
                 peleaPactada.GalloRojo = galloRojo;
                 peleaPactada.GalloAzul = galloAzul;
                 return peleaPactada;
@@ -416,7 +408,7 @@ namespace SilogisApi.Services
 
                 await transaccion.CommitAsync();
 
-                LimpiarFotosParaRespuestaLigera(galloRojo, galloAzul);
+                LimpiarDatosContactoParaRespuestaLigera(galloRojo, galloAzul);
                 peleaLibre.GalloRojo = galloRojo;
                 peleaLibre.GalloAzul = galloAzul;
                 return peleaLibre;
@@ -478,7 +470,7 @@ namespace SilogisApi.Services
                     .Include(p => p.GalloAzul)!.ThenInclude(g => g!.Galpon)
                     .FirstAsync(p => p.Id == peleaId);
 
-                LimpiarFotosParaRespuestaLigera(completa.GalloRojo, completa.GalloAzul);
+                LimpiarDatosContactoParaRespuestaLigera(completa.GalloRojo, completa.GalloAzul);
                 return completa;
             }
             catch
@@ -570,7 +562,7 @@ namespace SilogisApi.Services
 
                 foreach (var pelea in actualizadas)
                 {
-                    LimpiarFotosParaRespuestaLigera(pelea.GalloRojo, pelea.GalloAzul);
+                    LimpiarDatosContactoParaRespuestaLigera(pelea.GalloRojo, pelea.GalloAzul);
                 }
                 return actualizadas;
             }
@@ -701,8 +693,7 @@ namespace SilogisApi.Services
                     NombreGalpon = t.NombreGalpon,
                     NombreDuenio = t.NombreDuenio,
                     Ciudad = t.Ciudad,
-                    Pais = t.Pais,
-                    FotoUrl = t.FotoUrl
+                    Pais = t.Pais
                 })
                 .ToListAsync();
 
@@ -719,8 +710,7 @@ namespace SilogisApi.Services
             var clasificacion = MotorCotejoYRanking.CalcularLeaderboard(
                 evento,
                 galpones,
-                peleas,
-                galpon => UtilidadesFotos.ResolverUrlFotoLigera(galpon.Id, galpon.FotoUrl));
+                peleas);
 
             return clasificacion.Select(c => new ElementoLeaderboardDto
             {
@@ -730,7 +720,6 @@ namespace SilogisApi.Services
                 NombreDuenio = c.NombreDuenio,
                 Ciudad = c.Ciudad,
                 Pais = c.Pais,
-                FotoUrl = c.FotoUrl,
                 PeleasDisputadas = c.PeleasDisputadas,
                 PeleasGanadas = c.PeleasGanadas,
                 PeleasEmpatadas = c.PeleasEmpatadas,
@@ -781,9 +770,6 @@ namespace SilogisApi.Services
                 NumeroPelea = peleaMasRapida.NumeroPelea,
                 NombreGalponGanadora = galponGanadora?.NombreGalpon ?? "Galpon Ganadora",
                 NombreDuenio = galponGanadora?.NombreDuenio ?? "Propietario",
-                FotoUrl = galponGanadora is null
-                    ? null
-                    : UtilidadesFotos.ResolverUrlFotoLigera(galponGanadora.Id, galponGanadora.FotoUrl),
                 DuracionSegundos = peleaMasRapida.DuracionSegundos,
                 DuracionFormateada = $"{minutos:D2}:{segundos:D2}",
                 MotivoFin = peleaMasRapida.MotivoFin.ToString(),
@@ -977,10 +963,10 @@ namespace SilogisApi.Services
                 .Include(p => p.GalloAzul)!.ThenInclude(g => g!.Galpon)
                 .FirstOrDefaultAsync();
 
-            ConvertirFotosPeleaAUrlLigera(peleaActual);
-            ConvertirFotosPeleaAUrlLigera(peleaSiguiente);
-            ConvertirFotosPeleaAUrlLigera(peleaEnPreparacion);
-            ConvertirFotosPeleaAUrlLigera(ultimaPeleaFinalizada);
+            PrepararPeleaParaRespuestaLigera(peleaActual);
+            PrepararPeleaParaRespuestaLigera(peleaSiguiente);
+            PrepararPeleaParaRespuestaLigera(peleaEnPreparacion);
+            PrepararPeleaParaRespuestaLigera(ultimaPeleaFinalizada);
 
             var totales = await consultaPeleas
                 .GroupBy(_ => 1)
@@ -1031,9 +1017,6 @@ namespace SilogisApi.Services
                     NumeroPelea = masRapida.NumeroPelea,
                     NombreGalpon = galponGanadora?.NombreGalpon ?? "Galpon Ganadora",
                     NombreDuenio = galponGanadora?.NombreDuenio ?? "Propietario",
-                    FotoUrl = galponGanadora is null
-                        ? null
-                        : UtilidadesFotos.ResolverUrlFotoLigera(galponGanadora.Id, galponGanadora.FotoUrl),
                     DuracionSegundos = masRapida.DuracionSegundos,
                     DuracionFormateada = $"{minRapida:D2}:{segRapida:D2}",
                     MotivoFinEtiqueta = MotorCotejoYRanking.FormatearMotivoFin(masRapida.MotivoFin),
@@ -1519,23 +1502,21 @@ namespace SilogisApi.Services
                 .FirstOrDefaultAsync();
         }
 
-        private static void LimpiarFotosParaRespuestaLigera(GalloCombate? rojo, GalloCombate? azul)
+        private static void LimpiarDatosContactoParaRespuestaLigera(GalloCombate? rojo, GalloCombate? azul)
         {
             if (rojo?.Galpon is not null)
             {
-                rojo.Galpon.FotoUrl = UtilidadesFotos.ResolverUrlFotoLigera(rojo.Galpon.Id, rojo.Galpon.FotoUrl);
                 rojo.Galpon.DocumentoIdentidad = null;
                 rojo.Galpon.Telefono = null;
             }
             if (azul?.Galpon is not null)
             {
-                azul.Galpon.FotoUrl = UtilidadesFotos.ResolverUrlFotoLigera(azul.Galpon.Id, azul.Galpon.FotoUrl);
                 azul.Galpon.DocumentoIdentidad = null;
                 azul.Galpon.Telefono = null;
             }
         }
 
-        private static void ConvertirFotosPeleaAUrlLigera(PeleaCombate? pelea)
+        private static void PrepararPeleaParaRespuestaLigera(PeleaCombate? pelea)
         {
             if (pelea is null)
             {
@@ -1543,7 +1524,7 @@ namespace SilogisApi.Services
             }
 
             pelea.NotasJuez = null;
-            LimpiarFotosParaRespuestaLigera(pelea.GalloRojo, pelea.GalloAzul);
+            LimpiarDatosContactoParaRespuestaLigera(pelea.GalloRojo, pelea.GalloAzul);
         }
     }
 }

@@ -160,9 +160,6 @@ namespace apigallera.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
-                    b.Property<string>("FotoUrl")
-                        .HasColumnType("TEXT");
-
                     b.Property<string>("NombreDuenio")
                         .IsRequired()
                         .HasMaxLength(120)

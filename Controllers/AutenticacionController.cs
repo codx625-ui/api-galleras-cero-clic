@@ -64,7 +64,8 @@ namespace SilogisApi.Controllers
                     cuentaSuspendida = true,
                     mensaje = ex.Message,
                     motivo = ex.Motivo,
-                    whatsappSoporte = ex.WhatsappSoporte
+                    whatsappSoporte = ex.WhatsappSoporte,
+                    correoSoporte = ex.CorreoSoporte
                 });
             }
         }
@@ -78,8 +79,53 @@ namespace SilogisApi.Controllers
                 return Ok(new { mensaje = "Sesión cerrada." });
             }
 
-            await _autenticacionServicio.CerrarSesionAsync(usuarioActual.EmpresaId, usuarioActual.Id);
+            await _autenticacionServicio.CerrarSesionAsync(usuarioActual.EmpresaId, usuarioActual.Id, usuarioActual.Rol);
             return Ok(new { mensaje = "Sesión cerrada correctamente." });
+        }
+
+        [HttpGet("mi-estado-plataforma")]
+        public async Task<IActionResult> ObtenerMiEstadoPlataforma()
+        {
+            var usuarioActual = await ObtenerUsuarioDesdeAutorizacionAsync();
+            if (usuarioActual is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión para consultar el estado de su cuenta." });
+            }
+
+            var estado = await _autenticacionServicio.ObtenerEstadoUsuarioComunAsync(usuarioActual.Id);
+            if (estado is null)
+            {
+                return NotFound(new { mensaje = "No se encontró el usuario." });
+            }
+
+            return Ok(estado);
+        }
+
+        [HttpPut("mi-solicitud-duenio")]
+        public async Task<IActionResult> ActualizarMiSolicitudDuenio([FromBody] PeticionActualizarSolicitudDuenioDto peticion)
+        {
+            var usuarioActual = await ObtenerUsuarioDesdeAutorizacionAsync();
+            if (usuarioActual is null)
+            {
+                return Unauthorized(new { mensaje = "Inicie sesión para actualizar su solicitud." });
+            }
+
+            try
+            {
+                var estado = await _autenticacionServicio.ActualizarSolicitudDuenioAsync(
+                    usuarioActual.Id,
+                    peticion);
+                if (estado is null)
+                {
+                    return NotFound(new { mensaje = "No se encontró el usuario." });
+                }
+
+                return Ok(estado);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { mensaje = ex.Message });
+            }
         }
 
         [HttpPost("acceso-rapido/registrar")]
@@ -151,7 +197,8 @@ namespace SilogisApi.Controllers
                     cuentaSuspendida = true,
                     mensaje = ex.Message,
                     motivo = ex.Motivo,
-                    whatsappSoporte = ex.WhatsappSoporte
+                    whatsappSoporte = ex.WhatsappSoporte,
+                    correoSoporte = ex.CorreoSoporte
                 });
             }
         }
@@ -201,7 +248,8 @@ namespace SilogisApi.Controllers
                     cuentaSuspendida = true,
                     mensaje = ex.Message,
                     motivo = ex.Motivo,
-                    whatsappSoporte = ex.WhatsappSoporte
+                    whatsappSoporte = ex.WhatsappSoporte,
+                    correoSoporte = ex.CorreoSoporte
                 });
             }
             catch (UnauthorizedAccessException ex)
@@ -262,7 +310,10 @@ namespace SilogisApi.Controllers
         public ActionResult<IEnumerable<object>> ObtenerRolesDisponibles()
         {
             var roles = Enum.GetValues<RolUsuario>()
-                .Where(r => r != RolUsuario.SecretarioActa && r != RolUsuario.PropietarioPlataforma)
+                .Where(r =>
+                    r != RolUsuario.SecretarioActa
+                    && r != RolUsuario.PropietarioPlataforma
+                    && r != RolUsuario.UsuarioComun)
                 .OrderBy(JerarquiaRoles.ObtenerNivelJerarquico)
                 .Select(r => new
                 {
@@ -293,4 +344,5 @@ namespace SilogisApi.Controllers
             return await _autenticacionServicio.ValidarTokenAsync(token);
         }
     }
+
 }

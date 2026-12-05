@@ -53,6 +53,7 @@ namespace SilogisApi.Data
         // Módulo de Administración de Nivel Plataforma (sin vínculo con empresas)
         public DbSet<PropietarioPlataforma> PropietariosPlataforma { get; set; }
         public DbSet<BitacoraPlataforma> BitacoraPlataforma { get; set; }
+        public DbSet<ConfiguracionPlataforma> ConfiguracionesPlataforma { get; set; }
 
         // Módulo de Acceso Rápido por Dispositivo (sesión rápida sin contraseñas en cliente)
         public DbSet<AccesoRapidoDispositivo> AccesosRapidosDispositivo { get; set; }
@@ -1100,6 +1101,20 @@ namespace SilogisApi.Data
                 .HasForeignKey(b => b.UsuarioAfectadoId)
                 .OnDelete(DeleteBehavior.SetNull);
 
+            modelBuilder.Entity<ConfiguracionPlataforma>()
+                .HasKey(c => c.Id);
+            modelBuilder.Entity<ConfiguracionPlataforma>()
+                .Property(c => c.TelefonoWhatsapp)
+                .HasMaxLength(25);
+            modelBuilder.Entity<ConfiguracionPlataforma>()
+                .Property(c => c.CorreoSoporte)
+                .HasMaxLength(254);
+            modelBuilder.Entity<ConfiguracionPlataforma>()
+                .HasOne<PropietarioPlataforma>()
+                .WithMany()
+                .HasForeignKey(c => c.ActualizadoPorPropietarioId)
+                .OnDelete(DeleteBehavior.Restrict);
+
             // Configuración de ActaDepuracionDatos
             modelBuilder.Entity<ActaDepuracionDatos>()
                 .HasIndex(a => a.CodigoActa)
@@ -1170,7 +1185,7 @@ namespace SilogisApi.Data
 
         private void AplicarEmpresaActualEnCambios()
         {
-            if (!EmpresaActualId.HasValue)
+            if (!EmpresaActualId.HasValue || EmpresaActualId.Value <= 0)
             {
                 return;
             }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
@@ -67,6 +68,31 @@ namespace SilogisApi.Services
             string? busqueda,
             int pagina,
             int tamanoPagina);
+
+        Task<ListadoUsuariosComunesDto> ObtenerUsuariosComunesPaginadosAsync(
+            string? busqueda,
+            string? estado,
+            int pagina,
+            int tamanoPagina);
+        Task<ConfiguracionContactoPlataformaDto> ObtenerContactoSoporteAsync();
+        Task<ConfiguracionContactoPlataformaDto> ActualizarContactoSoporteAsync(
+            int propietarioId,
+            string nombreUsuarioPropietario,
+            string nombreCompletoPropietario,
+            PeticionActualizarContactoPlataformaDto peticion);
+        Task RechazarSolicitudDuenioAsync(
+            int propietarioId,
+            string nombreUsuarioPropietario,
+            string nombreCompletoPropietario,
+            int usuarioId,
+            PeticionRechazarSolicitudDuenioDto peticion);
+
+        Task<DuenioResumenPlataformaDto> AsignarDuenioDesdeUsuarioComunAsync(
+            int propietarioId,
+            string nombreUsuarioPropietario,
+            string nombreCompletoPropietario,
+            int usuarioId,
+            PeticionAsignarDuenioPlataformaDto peticion);
     }
 
     public sealed class AdministracionPlataformaServicio : IAdministracionPlataformaServicio
@@ -75,11 +101,12 @@ namespace SilogisApi.Services
         private static readonly Regex RegexDniPeruano = new("^\\d{8}$", RegexOptions.Compiled);
         private static readonly Regex RegexRucPeruano = new("^\\d{11}$", RegexOptions.Compiled);
         private static readonly Regex RegexCelularPeruano = new("^9\\d{8}$", RegexOptions.Compiled);
+        private static readonly Regex RegexTelefonoWhatsapp = new(@"^\+?[0-9\s().-]+$", RegexOptions.Compiled);
 
         private readonly ApplicationDbContext _contexto;
         private readonly IMemoryCache _memoria;
         private readonly IAutenticacionServicio? _autenticacionServicio;
-        private readonly string _whatsappSoporte;
+        private readonly IConfiguration _configuracion;
 
         public AdministracionPlataformaServicio(
             ApplicationDbContext contexto,
@@ -90,11 +117,102 @@ namespace SilogisApi.Services
             _contexto = contexto;
             _memoria = memoria;
             _autenticacionServicio = autenticacionServicio;
-            _whatsappSoporte = configuracion["Seguridad:WhatsappSoportePlataforma"]?.Trim()
-                is { Length: > 0 } numero
-                ? numero
-                : "+51 999 000 000";
+            _configuracion = configuracion;
         }
+
+        public async Task<ConfiguracionContactoPlataformaDto> ObtenerContactoSoporteAsync()
+        {
+            var configuracion = await _contexto.ConfiguracionesPlataforma
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == 1);
+
+            return new ConfiguracionContactoPlataformaDto
+            {
+                TelefonoWhatsapp = configuracion is null
+                    ? LimpiarContacto(_configuracion["Seguridad:WhatsappSoportePlataforma"])
+                    : configuracion.TelefonoWhatsapp,
+                CorreoSoporte = configuracion?.CorreoSoporte,
+                ActualizadoUtc = configuracion?.ActualizadoUtc
+            };
+        }
+
+        public async Task<ConfiguracionContactoPlataformaDto> ActualizarContactoSoporteAsync(
+            int propietarioId,
+            string nombreUsuarioPropietario,
+            string nombreCompletoPropietario,
+            PeticionActualizarContactoPlataformaDto peticion)
+        {
+            var telefonoWhatsapp = NormalizarTelefonoWhatsapp(peticion.TelefonoWhatsapp);
+            var correoSoporte = string.IsNullOrWhiteSpace(peticion.CorreoSoporte)
+                ? null
+                : peticion.CorreoSoporte.Trim().ToLowerInvariant();
+
+            if (telefonoWhatsapp is null && correoSoporte is null)
+            {
+                throw new InvalidOperationException("Configura al menos un canal de contacto.");
+            }
+
+            if (correoSoporte is not null
+                && (correoSoporte.Length > 254 || !new EmailAddressAttribute().IsValid(correoSoporte)))
+            {
+                throw new InvalidOperationException("Ingresa un correo de soporte válido.");
+            }
+
+            var configuracion = await _contexto.ConfiguracionesPlataforma
+                .FirstOrDefaultAsync(c => c.Id == 1);
+            if (configuracion is null)
+            {
+                configuracion = new ConfiguracionPlataforma { Id = 1 };
+                _contexto.ConfiguracionesPlataforma.Add(configuracion);
+            }
+
+            configuracion.TelefonoWhatsapp = telefonoWhatsapp;
+            configuracion.CorreoSoporte = correoSoporte;
+            configuracion.ActualizadoUtc = DateTimeOffset.UtcNow;
+            configuracion.ActualizadoPorPropietarioId = propietarioId;
+
+            _contexto.BitacoraPlataforma.Add(new BitacoraPlataforma
+            {
+                PropietarioId = propietarioId,
+                NombreUsuarioPropietario = nombreUsuarioPropietario,
+                NombreCompletoPropietario = nombreCompletoPropietario,
+                NombreUsuarioAfectado = "Plataforma",
+                NombrePersonaAfectada = "Canales de soporte",
+                TipoAccion = "ActualizarContactoSoporte",
+                Motivo = "Actualización de los canales de contacto de la plataforma."
+            });
+
+            await _contexto.SaveChangesAsync();
+            return await ObtenerContactoSoporteAsync();
+        }
+
+        private static string? NormalizarTelefonoWhatsapp(string? telefono)
+        {
+            if (string.IsNullOrWhiteSpace(telefono))
+            {
+                return null;
+            }
+
+            var entrada = telefono.Trim();
+            if (!RegexTelefonoWhatsapp.IsMatch(entrada))
+            {
+                throw new InvalidOperationException("El WhatsApp debe contener solo números y separadores válidos.");
+            }
+
+            var digitos = new string(entrada.Where(char.IsDigit).ToArray());
+            if (!Regex.IsMatch(digitos, @"^(?:51)?9\d{8}$"))
+            {
+                throw new InvalidOperationException(
+                    "Ingresa un celular peruano de 9 dígitos que inicie con 9, con o sin código +51.");
+            }
+
+            return digitos.StartsWith("51", StringComparison.Ordinal)
+                ? $"+{digitos}"
+                : $"+51{digitos}";
+        }
+
+        private static string? LimpiarContacto(string? valor) =>
+            string.IsNullOrWhiteSpace(valor) ? null : valor.Trim();
 
         public async Task<ResumenPersonasPlataformaDto> ObtenerResumenPersonasAsync()
         {
@@ -134,7 +252,8 @@ namespace SilogisApi.Services
 
             var totalPersonas = usuarios.Count;
             var totalTitulares = usuarios.Count(u => u.Rol == RolUsuario.Duenio);
-            var totalOperadores = totalPersonas - totalTitulares;
+            var totalComunes = usuarios.Count(u => u.Rol == RolUsuario.UsuarioComun);
+            var totalOperadores = totalPersonas - totalTitulares - totalComunes;
             var totalSuspendidas = usuarios.Count(u => u.SuspendidoPorPlataforma);
             var totalActivas = usuarios.Count(u => u.Activo && !u.SuspendidoPorPlataforma);
             var totalInactivas = usuarios.Count(u => !u.Activo && !u.SuspendidoPorPlataforma);
@@ -145,11 +264,13 @@ namespace SilogisApi.Services
             var totalActivas24h = usuarios.Count(u => u.UltimoAcceso.HasValue && u.UltimoAcceso.Value >= hace24HorasUtc);
             var totalNuevas30d = usuarios.Count(u => u.FechaCreacion >= hace30DiasUtc);
 
+            var contactoSoporte = await ObtenerContactoSoporteAsync();
             return new ResumenPersonasPlataformaDto
             {
                 TotalPersonasRegistradas = totalPersonas,
                 TotalTitularesRegistrados = totalTitulares,
                 TotalPersonalOperativo = totalOperadores,
+                TotalUsuariosComunes = totalComunes,
                 TotalPersonasActivas = totalActivas,
                 TotalSuspendidasPorPlataforma = totalSuspendidas,
                 TotalInactivas = totalInactivas,
@@ -158,7 +279,8 @@ namespace SilogisApi.Services
                 TotalInvitacionesPendientes = usuariosConInvitacionPendiente,
                 TotalActivasUltimas24Horas = totalActivas24h,
                 TotalNuevasUltimos30Dias = totalNuevas30d,
-                WhatsappSoporte = _whatsappSoporte,
+                WhatsappSoporte = contactoSoporte.TelefonoWhatsapp,
+                CorreoSoporte = contactoSoporte.CorreoSoporte,
                 FechaConsulta = ahoraOffset
             };
         }
@@ -255,21 +377,33 @@ namespace SilogisApi.Services
             if (!string.IsNullOrWhiteSpace(busqueda))
             {
                 var termino = busqueda.Trim().ToLowerInvariant().TrimStart('@');
+                var terminoNumerico = new string(busqueda.Where(char.IsDigit).ToArray());
+                var buscarPorNumero =
+                    terminoNumerico.Length > 0 && !busqueda.Any(char.IsLetter);
                 filtrados = filtrados.Where(d =>
                     d.NombreCompleto.ToLowerInvariant().Contains(termino)
                     || d.NombreUsuario.ToLowerInvariant().Contains(termino)
                     || d.NombreColiseo.ToLowerInvariant().Contains(termino)
                     || d.Ciudad.ToLowerInvariant().Contains(termino)
                     || (d.CorreoElectronico != null && d.CorreoElectronico.ToLowerInvariant().Contains(termino))
-                    || (d.Telefono != null && d.Telefono.ToLowerInvariant().Contains(termino)));
+                    || (d.Telefono != null && d.Telefono.ToLowerInvariant().Contains(termino))
+                    || (buscarPorNumero &&
+                        ((d.Telefono != null &&
+                          new string(d.Telefono.Where(char.IsDigit).ToArray()).Contains(terminoNumerico))
+                         || d.CodigoAccesoEmpresa.Contains(terminoNumerico)
+                         || d.UsuarioId.ToString().Contains(terminoNumerico)
+                         || d.CantidadPersonasEmpresa.ToString().Contains(terminoNumerico)
+                         || d.CantidadOperadoresEmpresa.ToString().Contains(terminoNumerico))));
             }
 
+            var contactoSoporte = await ObtenerContactoSoporteAsync();
             return new ListadoDueniosPlataformaDto
             {
                 TotalDuenios = totalDuenios,
                 TotalPersonasEnEmpresas = totalPersonasEnEmpresas,
                 TotalDueniosSuspendidos = totalSuspendidos,
-                WhatsappSoporte = _whatsappSoporte,
+                WhatsappSoporte = contactoSoporte.TelefonoWhatsapp,
+                CorreoSoporte = contactoSoporte.CorreoSoporte,
                 Duenios = filtrados.ToList()
             };
         }
@@ -335,6 +469,9 @@ namespace SilogisApi.Services
             if (!string.IsNullOrWhiteSpace(busqueda))
             {
                 var termino = busqueda.Trim().ToLowerInvariant().TrimStart('@');
+                var terminoNumerico = new string(busqueda.Where(char.IsDigit).ToArray());
+                var buscarPorNumero =
+                    terminoNumerico.Length > 0 && !busqueda.Any(char.IsLetter);
                 consulta = consulta.Where(u =>
                     u.NombreCompleto.ToLower().Contains(termino)
                     || u.NombreUsuario.ToLower().Contains(termino)
@@ -1000,6 +1137,427 @@ namespace SilogisApi.Services
         private static void CrearHashClave(string clave, out string claveHash, out string claveSalt)
         {
             AutenticacionServicio.CrearHashClaveSeguro(clave, out claveHash, out claveSalt);
+        }
+
+        // ── Usuarios Comunes ─────────────────────────────────────────────────────
+
+        public async Task<ListadoUsuariosComunesDto> ObtenerUsuariosComunesPaginadosAsync(
+            string? busqueda,
+            string? estado,
+            int pagina,
+            int tamanoPagina)
+        {
+            pagina = Math.Max(1, pagina);
+            tamanoPagina = Math.Clamp(tamanoPagina, 1, 100);
+
+            var consulta = _contexto.UsuariosSistema
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(u => u.Rol == RolUsuario.UsuarioComun);
+
+            if (!string.IsNullOrWhiteSpace(busqueda))
+            {
+                var termino = busqueda.Trim().ToLowerInvariant().TrimStart('@');
+                var terminoNumerico = new string(busqueda.Where(char.IsDigit).ToArray());
+                var buscarPorNumero =
+                    terminoNumerico.Length > 0 && !busqueda.Any(char.IsLetter);
+                consulta = consulta.Where(u =>
+                    u.NombreUsuario.ToLower().Contains(termino) ||
+                    u.NombreCompleto.ToLower().Contains(termino) ||
+                    (u.CorreoElectronico != null && u.CorreoElectronico.ToLower().Contains(termino)) ||
+                    (u.Telefono != null && u.Telefono.ToLower().Contains(termino)) ||
+                    (u.DocumentoIdentidad != null && u.DocumentoIdentidad.Contains(termino)) ||
+                    (u.NombreComercialSolicitudDuenio != null &&
+                     u.NombreComercialSolicitudDuenio.ToLower().Contains(termino)) ||
+                    (u.CiudadSolicitudDuenio != null &&
+                     u.CiudadSolicitudDuenio.ToLower().Contains(termino)) ||
+                    (u.RucSolicitudDuenio != null && u.RucSolicitudDuenio.Contains(termino)) ||
+                    (u.TelefonoEmpresaSolicitudDuenio != null &&
+                     u.TelefonoEmpresaSolicitudDuenio.Contains(termino)) ||
+                    (buscarPorNumero &&
+                     (
+                         (u.Telefono != null &&
+                          u.Telefono.Replace("+", "").Replace(" ", "").Replace("-", "")
+                              .Replace("(", "").Replace(")", "").Contains(terminoNumerico)) ||
+                         (u.TelefonoEmpresaSolicitudDuenio != null &&
+                          u.TelefonoEmpresaSolicitudDuenio.Replace("+", "").Replace(" ", "")
+                              .Replace("-", "").Replace("(", "").Replace(")", "")
+                              .Contains(terminoNumerico))
+                     )));
+            }
+
+            if (!string.IsNullOrWhiteSpace(estado))
+            {
+                switch (estado.ToLower())
+                {
+                    case "solicitante":
+                        consulta = consulta.Where(u => u.QuiereSerDuenio);
+                        break;
+                    case "suspendido":
+                        consulta = consulta.Where(u => u.SuspendidoPorPlataforma);
+                        break;
+                    case "activo":
+                        consulta = consulta.Where(u => u.Activo && !u.SuspendidoPorPlataforma);
+                        break;
+                }
+            }
+
+            var total = await consulta.CountAsync();
+            var totalSolicitantes = await _contexto.UsuariosSistema
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .CountAsync(u => u.Rol == RolUsuario.UsuarioComun && u.QuiereSerDuenio);
+
+            var usuarios = await consulta
+                .OrderByDescending(u => u.QuiereSerDuenio)
+                .ThenByDescending(u => u.FechaSolicitudDuenioUtc)
+                .ThenByDescending(u => u.FechaCreacion)
+                .Skip((pagina - 1) * tamanoPagina)
+                .Take(tamanoPagina)
+                .ToListAsync();
+
+            var dtos = usuarios.Select(u =>
+            {
+                var fechaRegistro = new DateTimeOffset(DateTime.SpecifyKind(u.FechaCreacion, DateTimeKind.Utc));
+                DateTimeOffset? ultimoAcceso = u.UltimoAcceso.HasValue
+                    ? new DateTimeOffset(DateTime.SpecifyKind(u.UltimoAcceso.Value, DateTimeKind.Utc))
+                    : null;
+
+                return new UsuarioComunResumenDto
+                {
+                    Id = u.Id,
+                    NombreUsuario = u.NombreUsuario,
+                    NombreCompleto = u.NombreCompleto,
+                    CorreoElectronico = u.CorreoElectronico,
+                    Telefono = u.Telefono,
+                    FotoPerfilUrl = u.FotoPerfilUrl,
+                    ProveedorAutenticacion = string.IsNullOrWhiteSpace(u.ProveedorAutenticacion) ? "Clerk" : u.ProveedorAutenticacion,
+                    QuiereSerDuenio = u.QuiereSerDuenio,
+                    NotaSolicitudDuenio = u.NotaSolicitudDuenio,
+                    FechaSolicitudDuenioUtc = u.FechaSolicitudDuenioUtc,
+                    NombreComercialSolicitudDuenio = u.NombreComercialSolicitudDuenio,
+                    CiudadSolicitudDuenio = u.CiudadSolicitudDuenio,
+                    RucSolicitudDuenio = u.RucSolicitudDuenio,
+                    TelefonoEmpresaSolicitudDuenio = u.TelefonoEmpresaSolicitudDuenio,
+                    MotivoRechazoSolicitudDuenio = u.MotivoRechazoSolicitudDuenio,
+                    DocumentoIdentidad = u.DocumentoIdentidad,
+                    Activo = u.Activo,
+                    SuspendidoPorPlataforma = u.SuspendidoPorPlataforma,
+                    FechaRegistro = fechaRegistro,
+                    UltimoAcceso = ultimoAcceso
+                };
+            }).ToList();
+
+            var contactoSoporte = await ObtenerContactoSoporteAsync();
+            return new ListadoUsuariosComunesDto
+            {
+                TotalUsuariosComunes = total,
+                TotalSolicitantes = totalSolicitantes,
+                Pagina = pagina,
+                TamanoPagina = tamanoPagina,
+                TotalPaginas = (int)Math.Ceiling((double)total / tamanoPagina),
+                WhatsappSoporte = contactoSoporte.TelefonoWhatsapp,
+                CorreoSoporte = contactoSoporte.CorreoSoporte,
+                Usuarios = dtos
+            };
+        }
+
+        public async Task RechazarSolicitudDuenioAsync(
+            int propietarioId,
+            string nombreUsuarioPropietario,
+            string nombreCompletoPropietario,
+            int usuarioId,
+            PeticionRechazarSolicitudDuenioDto peticion)
+        {
+            var motivo = peticion.Motivo?.Trim() ?? string.Empty;
+            if (motivo.Length < 5 || motivo.Length > 300)
+            {
+                throw new InvalidOperationException("El motivo debe tener entre 5 y 300 caracteres.");
+            }
+
+            var usarTransaccion = _contexto.Database.IsRelational()
+                && _contexto.Database.CurrentTransaction is null;
+            await using var transaccion = usarTransaccion
+                ? await _contexto.Database.BeginTransactionAsync()
+                : null;
+
+            try
+            {
+                var solicitudesActualizadas = await _contexto.UsuariosSistema
+                    .IgnoreQueryFilters()
+                    .Where(u =>
+                        u.Id == usuarioId
+                        && u.Rol == RolUsuario.UsuarioComun
+                        && u.QuiereSerDuenio)
+                    .ExecuteUpdateAsync(actualizar => actualizar
+                        .SetProperty(u => u.QuiereSerDuenio, false)
+                        .SetProperty(u => u.MotivoRechazoSolicitudDuenio, motivo));
+
+                if (solicitudesActualizadas != 1)
+                {
+                    throw new InvalidOperationException("La solicitud ya fue atendida o no existe.");
+                }
+
+                var usuario = await _contexto.UsuariosSistema
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .FirstAsync(u => u.Id == usuarioId);
+
+                _contexto.BitacoraPlataforma.Add(new BitacoraPlataforma
+                {
+                    PropietarioId = propietarioId,
+                    NombreUsuarioPropietario = nombreUsuarioPropietario,
+                    NombreCompletoPropietario = nombreCompletoPropietario,
+                    UsuarioAfectadoId = usuario.Id,
+                    NombreUsuarioAfectado = usuario.NombreUsuario,
+                    NombrePersonaAfectada = usuario.NombreCompleto,
+                    TipoAccion = "RechazarSolicitudDuenio",
+                    Motivo = motivo,
+                    FechaRegistro = DateTimeOffset.UtcNow
+                });
+                await _contexto.SaveChangesAsync();
+
+                if (transaccion is not null)
+                {
+                    await transaccion.CommitAsync();
+                }
+            }
+            catch
+            {
+                if (transaccion is not null)
+                {
+                    await transaccion.RollbackAsync();
+                }
+
+                throw;
+            }
+        }
+
+        public async Task<DuenioResumenPlataformaDto> AsignarDuenioDesdeUsuarioComunAsync(
+            int propietarioId,
+            string nombreUsuarioPropietario,
+            string nombreCompletoPropietario,
+            int usuarioId,
+            PeticionAsignarDuenioPlataformaDto peticion)
+        {
+            // Cargar usuario
+            var usuario = await _contexto.UsuariosSistema
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(u => u.Id == usuarioId && u.Rol == RolUsuario.UsuarioComun);
+
+            if (usuario is null)
+                throw new InvalidOperationException("Usuario común no encontrado o ya fue asignado.");
+
+            if (!usuario.QuiereSerDuenio)
+                throw new InvalidOperationException("El usuario no tiene una solicitud pendiente de aprobación.");
+
+            if (usuario.SuspendidoPorPlataforma)
+                throw new InvalidOperationException("El usuario está suspendido y no puede recibir un coliseo.");
+
+            var empresaIdAnterior = usuario.EmpresaId;
+            var versionSesionAnterior = Math.Max(1, usuario.VersionSesion);
+
+            var nombreComercial = usuario.NombreComercialSolicitudDuenio?.Trim();
+            if (string.IsNullOrWhiteSpace(nombreComercial))
+                throw new InvalidOperationException("La solicitud no contiene un nombre de coliseo válido.");
+
+            var ciudad = string.IsNullOrWhiteSpace(usuario.CiudadSolicitudDuenio)
+                ? "Lima"
+                : usuario.CiudadSolicitudDuenio.Trim();
+            var ruc = string.IsNullOrWhiteSpace(usuario.RucSolicitudDuenio)
+                ? null
+                : usuario.RucSolicitudDuenio.Trim();
+            var telefonoEmpresa = string.IsNullOrWhiteSpace(usuario.TelefonoEmpresaSolicitudDuenio)
+                ? null
+                : usuario.TelefonoEmpresaSolicitudDuenio.Trim();
+
+            if (!string.Equals(peticion.NombreComercial?.Trim(), nombreComercial, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(
+                    string.IsNullOrWhiteSpace(peticion.Ciudad) ? "Lima" : peticion.Ciudad.Trim(),
+                    ciudad,
+                    StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(
+                    string.IsNullOrWhiteSpace(peticion.Ruc) ? null : peticion.Ruc.Trim(),
+                    ruc,
+                    StringComparison.Ordinal)
+                || !string.Equals(
+                    string.IsNullOrWhiteSpace(peticion.TelefonoEmpresa) ? null : peticion.TelefonoEmpresa.Trim(),
+                    telefonoEmpresa,
+                    StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("Los datos de aprobación no coinciden con la solicitud enviada.");
+            }
+
+            if (ruc is not null && !RegexRucPeruano.IsMatch(ruc))
+                throw new InvalidOperationException("El RUC de la solicitud no tiene 11 dígitos.");
+            if (telefonoEmpresa is not null && !RegexCelularPeruano.IsMatch(telefonoEmpresa))
+                throw new InvalidOperationException("El celular de contacto de la solicitud no es válido.");
+            if (usuario.DocumentoIdentidad is null || !RegexDniPeruano.IsMatch(usuario.DocumentoIdentidad))
+                throw new InvalidOperationException("El DNI de la solicitud está incompleto o no es válido.");
+            if (usuario.Telefono is null || !RegexCelularPeruano.IsMatch(usuario.Telefono))
+                throw new InvalidOperationException("El celular personal de la solicitud está incompleto o no es válido.");
+
+            // Generar código de acceso único
+            string codigoAcceso = string.Empty;
+            for (var intento = 0; intento < 20; intento++)
+            {
+                var buffer = new char[5];
+                for (var i = 0; i < buffer.Length; i++)
+                    buffer[i] = AlfabetoCodigoRecuperacion[RandomNumberGenerator.GetInt32(AlfabetoCodigoRecuperacion.Length)];
+                var candidato = $"COL-{new string(buffer)}";
+                var existe = await _contexto.EmpresasColiseo
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .AnyAsync(e => e.CodigoAcceso == candidato);
+                if (!existe)
+                {
+                    codigoAcceso = candidato;
+                    break;
+                }
+            }
+
+            if (string.IsNullOrEmpty(codigoAcceso))
+                throw new InvalidOperationException("No se pudo generar un código de coliseo único. Intente nuevamente.");
+
+            var usarTransaccion = _contexto.Database.IsRelational()
+                && _contexto.Database.CurrentTransaction is null;
+            await using var transaccion = usarTransaccion
+                ? await _contexto.Database.BeginTransactionAsync()
+                : null;
+
+            try
+            {
+                var solicitudActualizada = await _contexto.UsuariosSistema
+                    .IgnoreQueryFilters()
+                    .Where(u =>
+                        u.Id == usuarioId
+                        && u.Rol == RolUsuario.UsuarioComun
+                        && u.QuiereSerDuenio
+                        && !u.SuspendidoPorPlataforma
+                        && u.DocumentoIdentidad == usuario.DocumentoIdentidad
+                        && u.Telefono == usuario.Telefono
+                        && u.NombreComercialSolicitudDuenio == usuario.NombreComercialSolicitudDuenio
+                        && u.CiudadSolicitudDuenio == usuario.CiudadSolicitudDuenio
+                        && u.RucSolicitudDuenio == usuario.RucSolicitudDuenio
+                        && u.TelefonoEmpresaSolicitudDuenio == usuario.TelefonoEmpresaSolicitudDuenio
+                        && u.NotaSolicitudDuenio == usuario.NotaSolicitudDuenio)
+                    .ExecuteUpdateAsync(actualizar => actualizar
+                        .SetProperty(u => u.QuiereSerDuenio, false));
+
+                if (solicitudActualizada != 1)
+                {
+                    throw new InvalidOperationException("La solicitud cambió o fue atendida por otra persona. Actualiza el panel e inténtalo nuevamente.");
+                }
+
+                var nuevaEmpresa = new EmpresaColiseo
+                {
+                    CodigoAcceso = codigoAcceso,
+                    NombreComercial = nombreComercial,
+                    RazonSocial = nombreComercial,
+                    Ruc = ruc,
+                    Ciudad = ciudad,
+                    Telefono = telefonoEmpresa,
+                    CorreoContacto = usuario.CorreoElectronico,
+                    Activa = true,
+                    FechaRegistro = DateTimeOffset.UtcNow
+                };
+
+                _contexto.EmpresasColiseo.Add(nuevaEmpresa);
+                await _contexto.SaveChangesAsync();
+
+                // Crear registro DuenioEmpresa
+                var nuevoDuenio = new DuenioEmpresa
+                {
+                    EmpresaId = nuevaEmpresa.Id,
+                    UsuarioSistemaId = usuario.Id,
+                    NombreUsuario = usuario.NombreUsuario,
+                    NombreCompleto = usuario.NombreCompleto,
+                    Telefono = usuario.Telefono,
+                    CorreoElectronico = usuario.CorreoElectronico,
+                    DocumentoIdentidad = usuario.DocumentoIdentidad,
+                    ClerkUsuarioId = usuario.ClerkUsuarioId,
+                    ProveedorAutenticacion = string.IsNullOrWhiteSpace(usuario.ProveedorAutenticacion) ? "Clerk" : usuario.ProveedorAutenticacion,
+                    FotoPerfilUrl = usuario.FotoPerfilUrl,
+                    Activo = true,
+                    FechaRegistro = DateTimeOffset.UtcNow
+                };
+                _contexto.DueniosEmpresa.Add(nuevoDuenio);
+                await _contexto.SaveChangesAsync();
+
+                // Actualizar usuario: promover a Dueño
+                usuario.EmpresaId = nuevaEmpresa.Id;
+                usuario.Rol = RolUsuario.Duenio;
+                usuario.QuiereSerDuenio = false;
+                usuario.NotaSolicitudDuenio = null;
+                usuario.NombreComercialSolicitudDuenio = null;
+                usuario.CiudadSolicitudDuenio = null;
+                usuario.RucSolicitudDuenio = null;
+                usuario.TelefonoEmpresaSolicitudDuenio = null;
+                usuario.MotivoRechazoSolicitudDuenio = null;
+                usuario.VersionSesion = versionSesionAnterior + 1;
+
+                await _contexto.SaveChangesAsync();
+
+                // Registrar en bitácora
+                _contexto.BitacoraPlataforma.Add(new BitacoraPlataforma
+                {
+                    PropietarioId = propietarioId,
+                    NombreUsuarioPropietario = nombreUsuarioPropietario,
+                    NombreCompletoPropietario = nombreCompletoPropietario,
+                    UsuarioAfectadoId = usuario.Id,
+                    NombreUsuarioAfectado = usuario.NombreUsuario,
+                    NombrePersonaAfectada = usuario.NombreCompleto,
+                    TipoAccion = "AsignarDuenioDesdeComun",
+                    Motivo = $"Usuario común promovido a Dueño del coliseo \"{nombreComercial}\" ({codigoAcceso}).",
+                    FechaRegistro = DateTimeOffset.UtcNow
+                });
+                await _contexto.SaveChangesAsync();
+
+                if (transaccion is not null)
+                    await transaccion.CommitAsync();
+
+                if (_autenticacionServicio is not null)
+                {
+                    _autenticacionServicio.InvalidarCacheSesionUsuario(
+                        empresaIdAnterior,
+                        usuario.Id,
+                        usuario.NombreUsuario,
+                        versionSesionAnterior);
+                }
+                else
+                {
+                    _memoria.Remove(AutenticacionServicio.ObtenerClaveCacheUsuario(
+                        empresaIdAnterior,
+                        usuario.Id,
+                        usuario.NombreUsuario,
+                        versionSesionAnterior));
+                }
+
+                return new DuenioResumenPlataformaDto
+                {
+                    UsuarioId = usuario.Id,
+                    NombreUsuario = usuario.NombreUsuario,
+                    NombreCompleto = usuario.NombreCompleto,
+                    CorreoElectronico = usuario.CorreoElectronico,
+                    NombreColiseo = nuevaEmpresa.NombreComercial,
+                    Ciudad = nuevaEmpresa.Ciudad ?? "Lima",
+                    EmpresaId = nuevaEmpresa.Id,
+                    Activo = usuario.Activo,
+                    SuspendidoPorPlataforma = usuario.SuspendidoPorPlataforma,
+                    CantidadPersonasEmpresa = 0,
+                    CantidadOperadoresEmpresa = 0,
+                    FechaRegistro = new DateTimeOffset(DateTime.SpecifyKind(usuario.FechaCreacion, DateTimeKind.Utc)),
+                    UltimoAcceso = usuario.UltimoAcceso.HasValue
+                        ? new DateTimeOffset(DateTime.SpecifyKind(usuario.UltimoAcceso.Value, DateTimeKind.Utc))
+                        : null
+                };
+            }
+            catch
+            {
+                if (transaccion is not null)
+                    await transaccion.RollbackAsync();
+                throw;
+            }
         }
     }
 }

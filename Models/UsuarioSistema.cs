@@ -46,6 +46,20 @@ namespace SilogisApi.Models
 
         public RolUsuario Rol { get; set; }
         public bool Activo { get; set; } = true;
+        public bool QuiereSerDuenio { get; set; }
+        [StringLength(300)]
+        public string? NotaSolicitudDuenio { get; set; }
+        public DateTimeOffset? FechaSolicitudDuenioUtc { get; set; }
+        [StringLength(150)]
+        public string? NombreComercialSolicitudDuenio { get; set; }
+        [StringLength(80)]
+        public string? CiudadSolicitudDuenio { get; set; }
+        [StringLength(11)]
+        public string? RucSolicitudDuenio { get; set; }
+        [StringLength(15)]
+        public string? TelefonoEmpresaSolicitudDuenio { get; set; }
+        [StringLength(300)]
+        public string? MotivoRechazoSolicitudDuenio { get; set; }
         public bool SuspendidoPorPlataforma { get; set; }
         [StringLength(300)]
         public string? MotivoSuspensionPlataforma { get; set; }

@@ -12,7 +12,11 @@ namespace SilogisApi.Services
             string? codigoColiseo = null,
             string? dispositivoId = null,
             string? etiquetaDispositivo = null);
-        Task CerrarSesionAsync(int empresaId, int usuarioId);
+        Task CerrarSesionAsync(int empresaId, int usuarioId, RolUsuario? rol = null);
+        Task<object?> ObtenerEstadoUsuarioComunAsync(int usuarioId);
+        Task<object?> ActualizarSolicitudDuenioAsync(
+            int usuarioId,
+            PeticionActualizarSolicitudDuenioDto peticion);
         Task<RespuestaAccesoRapidoDto> RegistrarAccesoRapidoAsync(
             int empresaId,
             int usuarioId,

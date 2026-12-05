@@ -24,13 +24,18 @@ namespace SilogisApi.Services
     public sealed class CuentaSuspendidaPlataformaException : Exception
     {
         public string? Motivo { get; }
-        public string WhatsappSoporte { get; }
+        public string? WhatsappSoporte { get; }
+        public string? CorreoSoporte { get; }
 
-        public CuentaSuspendidaPlataformaException(string? motivo, string whatsappSoporte)
-            : base("Tu cuenta ha sido suspendida por la administración de la plataforma. Comunícate con un asesor por WhatsApp para regularizar tu acceso.")
+        public CuentaSuspendidaPlataformaException(
+            string? motivo,
+            string? whatsappSoporte,
+            string? correoSoporte)
+            : base("Tu cuenta ha sido suspendida por la administración de la plataforma. Comunícate con soporte para regularizar tu acceso.")
         {
             Motivo = string.IsNullOrWhiteSpace(motivo) ? null : motivo.Trim();
             WhatsappSoporte = whatsappSoporte;
+            CorreoSoporte = correoSoporte;
         }
     }
 
@@ -192,7 +197,7 @@ namespace SilogisApi.Services
                     u.Activo
                     && u.Rol != RolUsuario.SecretarioActa
                     && u.Empresa != null
-                    && u.Empresa.Activa
+                    && (u.Empresa.Activa || (u.Rol == RolUsuario.UsuarioComun && u.EmpresaId == 0))
                     && (u.NombreUsuario.ToLower() == identificador
                         || (u.CorreoElectronico != null && u.CorreoElectronico.ToLower() == identificador)
                         || (dniCandidato != null && u.DocumentoIdentidad == dniCandidato)
@@ -225,11 +230,11 @@ namespace SilogisApi.Services
             if (noSuspendidos.Count == 0)
             {
                 var suspendido = coincidenciasClave[0];
-                var whatsappSoporte = _configuracion["Seguridad:WhatsappSoportePlataforma"]?.Trim()
-                    is { Length: > 0 } numero
-                    ? numero
-                    : "+51 999 000 000";
-                throw new CuentaSuspendidaPlataformaException(suspendido.MotivoSuspensionPlataforma, whatsappSoporte);
+                var contactoSoporte = await ObtenerContactoSoporteAsync();
+                throw new CuentaSuspendidaPlataformaException(
+                    suspendido.MotivoSuspensionPlataforma,
+                    contactoSoporte.TelefonoWhatsapp,
+                    contactoSoporte.CorreoSoporte);
             }
 
             // Si coincide con usuario + contraseña en más de un coliseo activo, pedir elección de 1 toque
@@ -270,26 +275,29 @@ namespace SilogisApi.Services
             return ConstruirRespuestaLogin(usuario, empresa, token);
         }
 
-        public async Task CerrarSesionAsync(int empresaId, int usuarioId)
+        public async Task CerrarSesionAsync(int empresaId, int usuarioId, RolUsuario? rol = null)
         {
-            if (empresaId == 0)
+            if (empresaId == 0 && (rol is null || rol == RolUsuario.PropietarioPlataforma))
             {
                 var propietario = await _contexto.PropietariosPlataforma
                     .FirstOrDefaultAsync(p => p.Id == usuarioId);
 
-                if (propietario is null)
+                if (propietario is not null)
                 {
+                    var versionPropAnterior = propietario.VersionSesion;
+                    propietario.VersionSesion = Math.Max(1, propietario.VersionSesion) + 1;
+                    propietario.DispositivoSesionActivaId = null;
+                    propietario.EtiquetaDispositivoActivo = null;
+                    propietario.UltimaActividadSesionUtc = null;
+                    await _contexto.SaveChangesAsync();
+                    _memoria.Remove(ObtenerClaveCachePropietario(propietario.Id, propietario.NombreUsuario, versionPropAnterior));
                     return;
                 }
 
-                var versionPropAnterior = propietario.VersionSesion;
-                propietario.VersionSesion = Math.Max(1, propietario.VersionSesion) + 1;
-                propietario.DispositivoSesionActivaId = null;
-                propietario.EtiquetaDispositivoActivo = null;
-                propietario.UltimaActividadSesionUtc = null;
-                await _contexto.SaveChangesAsync();
-                _memoria.Remove(ObtenerClaveCachePropietario(propietario.Id, propietario.NombreUsuario, versionPropAnterior));
-                return;
+                if (rol == RolUsuario.PropietarioPlataforma)
+                {
+                    return;
+                }
             }
 
             var usuario = await _contexto.UsuariosSistema
@@ -540,11 +548,11 @@ namespace SilogisApi.Services
 
             if (usuario.SuspendidoPorPlataforma)
             {
-                var whatsappSoporte = _configuracion["Seguridad:WhatsappSoportePlataforma"]?.Trim()
-                    is { Length: > 0 } numero
-                    ? numero
-                    : "+51 999 000 000";
-                throw new CuentaSuspendidaPlataformaException(usuario.MotivoSuspensionPlataforma, whatsappSoporte);
+                var contactoSoporte = await ObtenerContactoSoporteAsync();
+                throw new CuentaSuspendidaPlataformaException(
+                    usuario.MotivoSuspensionPlataforma,
+                    contactoSoporte.TelefonoWhatsapp,
+                    contactoSoporte.CorreoSoporte);
             }
 
             ValidarDispositivoUnicoUsuario(usuario, dispositivoNormalizado, ahoraOffsetUtc);
@@ -836,15 +844,20 @@ namespace SilogisApi.Services
 
             if (usuarioExistente is not null)
             {
+                var empresaSesionExistente = usuarioExistente.Empresa
+                    ?? await _contexto.EmpresasColiseo
+                        .IgnoreQueryFilters()
+                        .FirstOrDefaultAsync(e => e.Id == usuarioExistente.EmpresaId)
+                    ?? throw new InvalidOperationException("No se encontró la empresa asociada a esta cuenta.");
+                usuarioExistente.Empresa = empresaSesionExistente;
+
                 if (usuarioExistente.SuspendidoPorPlataforma)
                 {
-                    var whatsappSoporte = _configuracion["Seguridad:WhatsappSoportePlataforma"]?.Trim()
-                        is { Length: > 0 } numero
-                        ? numero
-                        : "+51 999 000 000";
+                    var contactoSoporte = await ObtenerContactoSoporteAsync();
                     throw new CuentaSuspendidaPlataformaException(
                         usuarioExistente.MotivoSuspensionPlataforma,
-                        whatsappSoporte);
+                        contactoSoporte.TelefonoWhatsapp,
+                        contactoSoporte.CorreoSoporte);
                 }
 
                 if (!usuarioExistente.Activo)
@@ -852,7 +865,8 @@ namespace SilogisApi.Services
                     throw new InvalidOperationException("Tu cuenta se encuentra desactivada. Contacta al administrador de tu coliseo.");
                 }
 
-                if (usuarioExistente.Empresa is null || !usuarioExistente.Empresa.Activa)
+                var esUsuarioComunSinColiseo = usuarioExistente.Rol == RolUsuario.UsuarioComun && usuarioExistente.EmpresaId == 0;
+                if (!esUsuarioComunSinColiseo && (usuarioExistente.Empresa is null || !usuarioExistente.Empresa.Activa))
                 {
                     throw new InvalidOperationException("El coliseo asociado a esta cuenta se encuentra inactivo.");
                 }
@@ -920,7 +934,7 @@ namespace SilogisApi.Services
                 {
                     await AsegurarYSincronizarDuenioEmpresaAsync(usuarioExistente, ahoraOffsetUtc);
                 }
-                else
+                else if (usuarioExistente.Rol != RolUsuario.UsuarioComun)
                 {
                     await AsegurarYSincronizarPersonalEventoAsync(
                         usuarioExistente,
@@ -941,7 +955,7 @@ namespace SilogisApi.Services
                 await _contexto.SaveChangesAsync();
 
                 _memoria.Remove(ObtenerClaveCacheUsuario(usuarioExistente.EmpresaId, usuarioExistente.Id, usuarioExistente.NombreUsuario, versionExistenteAnt));
-                PrecalentarCacheUsuarioSesion(usuarioExistente, usuarioExistente.Empresa);
+                PrecalentarCacheUsuarioSesion(usuarioExistente, empresaSesionExistente);
 
                 var tokenSesion = GenerarTokenSesion(usuarioExistente);
                 return new RespuestaSincronizarClerkDto
@@ -952,65 +966,81 @@ namespace SilogisApi.Services
                     CorreoDetectado = usuarioExistente.CorreoElectronico ?? correoEfectivo,
                     NombreDetectado = usuarioExistente.NombreCompleto,
                     FotoPerfilUrl = usuarioExistente.FotoPerfilUrl,
-                    Sesion = ConstruirRespuestaLogin(usuarioExistente, usuarioExistente.Empresa, tokenSesion)
+                    Sesion = ConstruirRespuestaLogin(usuarioExistente, empresaSesionExistente, tokenSesion)
                 };
             }
 
-            // Primer acceso con Clerk: crear y guardar automáticamente empresa inicial + cuenta Dueño en UsuariosSistema y DueniosEmpresa
+            // Primer acceso con Clerk sin invitación: registrar como Usuario común pendiente de asignación por el Dueño de la plataforma.
             var nombreCompletoFinal = string.IsNullOrWhiteSpace(peticion.NombreCompletoDuenio)
                 ? nombreDetectado
                 : peticion.NombreCompletoDuenio.Trim();
 
-            var nombreComercialInicial = string.IsNullOrWhiteSpace(peticion.NombreComercial)
-                ? ConstruirNombreColiseoInicial(nombreCompletoFinal)
-                : peticion.NombreComercial.Trim();
-
-            var datosValidados = ValidarDatosEmpresaYDuenio(
-                nombreComercialInicial,
-                peticion.Ciudad,
-                peticion.Ruc,
-                peticion.TelefonoEmpresa,
-                nombreCompletoFinal,
-                peticion.DocumentoIdentidadDuenio,
-                peticion.TelefonoDuenio);
-
             var nombreUsuarioGenerado = GenerarNombreUsuarioClerk(correoEfectivo, nombreCompletoFinal, clerkId);
             var claveInternaAleatoria = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            CrearHashClave(claveInternaAleatoria, out var claveHashComun, out var claveSaltComun);
 
-            RespuestaLoginDto sesionCreada;
+            var ahoraComunUtc = DateTime.UtcNow;
+            var ahoraComunOffset = new DateTimeOffset(ahoraComunUtc, TimeSpan.Zero);
+            var dispNuevo = !string.IsNullOrWhiteSpace(peticion.DispositivoId)
+                ? NormalizarDispositivoId(peticion.DispositivoId)
+                : null;
+            var etiqNuevo = !string.IsNullOrWhiteSpace(dispNuevo)
+                ? NormalizarEtiquetaDispositivo(peticion.EtiquetaDispositivo)
+                : null;
+
+            var nuevoUsuarioComun = new UsuarioSistema
+            {
+                EmpresaId = 0,
+                NombreUsuario = nombreUsuarioGenerado,
+                NombreCompleto = string.IsNullOrWhiteSpace(nombreCompletoFinal) ? "Usuario registrado" : nombreCompletoFinal,
+                CorreoElectronico = correoEfectivo,
+                ClerkUsuarioId = clerkId,
+                ProveedorAutenticacion = "Clerk",
+                FotoPerfilUrl = fotoUrl,
+                ClaveHash = claveHashComun,
+                ClaveSalt = claveSaltComun,
+                Rol = RolUsuario.UsuarioComun,
+                Activo = true,
+                QuiereSerDuenio = false,
+                VersionSesion = 1,
+                DispositivoSesionActivaId = dispNuevo,
+                EtiquetaDispositivoActivo = etiqNuevo,
+                UltimaActividadSesionUtc = ahoraComunOffset,
+                FechaCreacion = ahoraComunUtc,
+                UltimoAcceso = ahoraComunUtc
+            };
+
             try
             {
-                sesionCreada = await CrearEmpresaYDuenioAsync(
-                    datosValidados,
-                    NormalizarOpcional(peticion.RazonSocial),
-                    NormalizarOpcional(peticion.Direccion),
-                    correoEfectivo,
-                    nombreUsuarioGenerado,
-                    claveInternaAleatoria,
-                    clerkUsuarioId: clerkId,
-                    proveedorAutenticacion: "Clerk",
-                    fotoPerfilUrl: fotoUrl,
-                    dispositivoId: peticion.DispositivoId,
-                    etiquetaDispositivo: peticion.EtiquetaDispositivo);
+                _contexto.UsuariosSistema.Add(nuevoUsuarioComun);
+                await _contexto.SaveChangesAsync();
             }
             catch (DbUpdateException)
             {
                 _contexto.ChangeTracker.Clear();
-                // Si dos peticiones simultáneas intentaron crear la misma cuenta Clerk, devolvemos la ya persistida
                 var yaCreado = await _contexto.UsuariosSistema
                     .IgnoreQueryFilters()
                     .Include(u => u.Empresa)
                     .FirstOrDefaultAsync(u => u.ClerkUsuarioId == clerkId);
 
-                if (yaCreado is null || yaCreado.Empresa is null)
+                if (yaCreado is null)
                 {
                     throw;
                 }
 
-                await AsegurarYSincronizarDuenioEmpresaAsync(yaCreado, DateTimeOffset.UtcNow);
-                await _contexto.SaveChangesAsync();
+                if (yaCreado.Rol == RolUsuario.Duenio)
+                {
+                    await AsegurarYSincronizarDuenioEmpresaAsync(yaCreado, DateTimeOffset.UtcNow);
+                    await _contexto.SaveChangesAsync();
+                }
 
-                PrecalentarCacheUsuarioSesion(yaCreado, yaCreado.Empresa);
+                var empresaYaCreada = yaCreado.Empresa
+                    ?? await _contexto.EmpresasColiseo
+                        .IgnoreQueryFilters()
+                        .FirstOrDefaultAsync(e => e.Id == yaCreado.EmpresaId)
+                    ?? throw new InvalidOperationException("No se encontró la empresa asociada a esta cuenta.");
+                yaCreado.Empresa = empresaYaCreada;
+                PrecalentarCacheUsuarioSesion(yaCreado, empresaYaCreada);
                 var tokenExistente = GenerarTokenSesion(yaCreado);
                 return new RespuestaSincronizarClerkDto
                 {
@@ -1020,9 +1050,18 @@ namespace SilogisApi.Services
                     CorreoDetectado = yaCreado.CorreoElectronico ?? correoEfectivo,
                     NombreDetectado = yaCreado.NombreCompleto,
                     FotoPerfilUrl = yaCreado.FotoPerfilUrl,
-                    Sesion = ConstruirRespuestaLogin(yaCreado, yaCreado.Empresa, tokenExistente)
+                    Sesion = ConstruirRespuestaLogin(yaCreado, empresaYaCreada, tokenExistente)
                 };
             }
+
+            var empresaPlaceholder = await _contexto.EmpresasColiseo
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(e => e.Id == 0)
+                ?? throw new InvalidOperationException("No se encontró la empresa base para registrar la cuenta.");
+            PrecalentarCacheUsuarioSesion(nuevoUsuarioComun, empresaPlaceholder);
+            var tokenNuevoComun = GenerarTokenSesion(nuevoUsuarioComun);
+            var sesionCreada = ConstruirRespuestaLogin(nuevoUsuarioComun, empresaPlaceholder, tokenNuevoComun);
 
             return new RespuestaSincronizarClerkDto
             {
@@ -1066,8 +1105,8 @@ namespace SilogisApi.Services
                 return null;
             }
 
-            // Validación de sesión del Propietario de la Plataforma (EmpresaId == 0)
-            if (datosToken.EsPropietarioPlataforma || datosToken.EmpresaId == 0)
+            // Validación de sesión del Propietario de la Plataforma (exclusiva cuando EsPropietarioPlataforma == true)
+            if (datosToken.EsPropietarioPlataforma)
             {
                 var versionPropietario = datosToken.VersionSesion > 0 ? datosToken.VersionSesion : 1;
                 var claveCachePropietario = ObtenerClaveCachePropietario(
@@ -1141,8 +1180,8 @@ namespace SilogisApi.Services
                     && (datosToken.VersionSesion <= 0 || usuario.VersionSesion == datosToken.VersionSesion)
                     && (string.IsNullOrWhiteSpace(datosToken.DispositivoId)
                         || usuario.DispositivoSesionActivaId == datosToken.DispositivoId)
-                    && usuario.Empresa != null
-                    && usuario.Empresa.Activa)
+                    && ((usuario.Rol == RolUsuario.UsuarioComun && usuario.EmpresaId == 0)
+                        || (usuario.Empresa != null && usuario.Empresa.Activa)))
                 .Select(usuario => new UsuarioSistema
                 {
                     Id = usuario.Id,
@@ -1160,8 +1199,8 @@ namespace SilogisApi.Services
                     SuspendidoPorPlataforma = usuario.SuspendidoPorPlataforma,
                     VersionSesion = usuario.VersionSesion,
                     DispositivoSesionActivaId = usuario.DispositivoSesionActivaId,
-                    NombreEmpresa = usuario.Empresa!.NombreComercial,
-                    CodigoAccesoEmpresa = usuario.Empresa!.CodigoAcceso
+                    NombreEmpresa = usuario.Empresa != null ? usuario.Empresa.NombreComercial : "Sin coliseo asignado",
+                    CodigoAccesoEmpresa = usuario.Empresa != null ? usuario.Empresa.CodigoAcceso : string.Empty
                 })
                 .FirstOrDefaultAsync();
 
@@ -2323,17 +2362,17 @@ namespace SilogisApi.Services
 
             var cuentasDemo = new[]
             {
-                new { Usuario = "duenio", Nombre = "Dueño del Coliseo", Clave = "duenio123", Rol = RolUsuario.Duenio },
-                new { Usuario = "admin", Nombre = "Administrador de Plataforma", Clave = "admin123", Rol = RolUsuario.Administrador },
-                new { Usuario = "taquilla", Nombre = "Control Puerta y Taquilla", Clave = "taquilla123", Rol = RolUsuario.Taquilla },
-                new { Usuario = "mesa", Nombre = "Operador de Inscripción y Balanza", Clave = "mesa123", Rol = RolUsuario.MesaInscripcionBalanza },
-                new { Usuario = "juez", Nombre = "Juez de Pelea 1", Clave = "juez123", Rol = RolUsuario.JuezPelea },
-                new { Usuario = "juez2", Nombre = "Juez de Pelea 2", Clave = "juez2123", Rol = RolUsuario.JuezPelea },
-                new { Usuario = "juez3", Nombre = "Juez de Pelea 3", Clave = "juez3123", Rol = RolUsuario.JuezPelea },
-                new { Usuario = "juez4", Nombre = "Juez de Pelea 4", Clave = "juez4123", Rol = RolUsuario.JuezPelea },
-                new { Usuario = "operador", Nombre = "Operador de Emparejamientos y Pactos", Clave = "operador123", Rol = RolUsuario.OperadorEmparejamientosPactos },
-                new { Usuario = "tesoreria", Nombre = "Tesorero", Clave = "tesoreria123", Rol = RolUsuario.Tesorero },
-                new { Usuario = "apuestas", Nombre = "Operador de Apuestas", Clave = "apuestas123", Rol = RolUsuario.OperadorApuestas }
+                new { Usuario = "duenio", Correo = "duenio@coliseo.local", Nombre = "Dueño del Coliseo", Clave = "duenio123", Rol = RolUsuario.Duenio },
+                new { Usuario = "admin", Correo = "admin@coliseo.local", Nombre = "Administrador de Plataforma", Clave = "admin123", Rol = RolUsuario.Administrador },
+                new { Usuario = "taquilla", Correo = "taquilla@coliseo.local", Nombre = "Control Puerta y Taquilla", Clave = "taquilla123", Rol = RolUsuario.Taquilla },
+                new { Usuario = "mesa", Correo = "mesa@coliseo.local", Nombre = "Operador de Inscripción y Balanza", Clave = "mesa123", Rol = RolUsuario.MesaInscripcionBalanza },
+                new { Usuario = "juez", Correo = "juez@coliseo.local", Nombre = "Juez de Pelea 1", Clave = "juez123", Rol = RolUsuario.JuezPelea },
+                new { Usuario = "juez2", Correo = "juez2@coliseo.local", Nombre = "Juez de Pelea 2", Clave = "juez2123", Rol = RolUsuario.JuezPelea },
+                new { Usuario = "juez3", Correo = "juez3@coliseo.local", Nombre = "Juez de Pelea 3", Clave = "juez3123", Rol = RolUsuario.JuezPelea },
+                new { Usuario = "juez4", Correo = "juez4@coliseo.local", Nombre = "Juez de Pelea 4", Clave = "juez4123", Rol = RolUsuario.JuezPelea },
+                new { Usuario = "operador", Correo = "operador@coliseo.local", Nombre = "Operador de Emparejamientos y Pactos", Clave = "operador123", Rol = RolUsuario.OperadorEmparejamientosPactos },
+                new { Usuario = "tesoreria", Correo = "tesoreria@coliseo.local", Nombre = "Tesorero", Clave = "tesoreria123", Rol = RolUsuario.Tesorero },
+                new { Usuario = "apuestas", Correo = "apuestas@coliseo.local", Nombre = "Operador de Apuestas", Clave = "apuestas123", Rol = RolUsuario.OperadorApuestas }
             };
 
             var creadosAhora = new List<UsuarioSistema>();
@@ -2351,6 +2390,7 @@ namespace SilogisApi.Services
                         EmpresaId = empresaBase.Id,
                         NombreUsuario = cuenta.Usuario,
                         NombreCompleto = cuenta.Nombre,
+                        CorreoElectronico = cuenta.Correo,
                         ClaveHash = hash,
                         ClaveSalt = salt,
                         Rol = cuenta.Rol,
@@ -2382,6 +2422,37 @@ namespace SilogisApi.Services
                 await _contexto.SaveChangesAsync();
             }
 
+            var existeEmpresaSinAsignar = await _contexto.EmpresasColiseo
+                .AsNoTracking()
+                .AnyAsync(e => e.Id == 0);
+            if (existeEmpresaSinAsignar)
+            {
+                var existeUsuarioComun = await _contexto.UsuariosSistema
+                    .IgnoreQueryFilters()
+                    .AnyAsync(u => u.EmpresaId == 0 && u.NombreUsuario == "usuario");
+
+                if (!existeUsuarioComun)
+                {
+                    CrearHashClave("usuario123", out var hashUsuarioComun, out var saltUsuarioComun);
+                    _contexto.UsuariosSistema.Add(new UsuarioSistema
+                    {
+                        EmpresaId = 0,
+                        NombreUsuario = "usuario",
+                        NombreCompleto = "Usuario Común de Prueba",
+                        CorreoElectronico = "usuario@coliseo.local",
+                        ProveedorAutenticacion = "Local",
+                        ClaveHash = hashUsuarioComun,
+                        ClaveSalt = saltUsuarioComun,
+                        Rol = RolUsuario.UsuarioComun,
+                        Activo = true,
+                        QuiereSerDuenio = false,
+                        VersionSesion = 1,
+                        FechaCreacion = DateTime.UtcNow
+                    });
+                    await _contexto.SaveChangesAsync();
+                }
+            }
+
             await InicializarPropietarioPlataformaAsync();
         }
 
@@ -2390,7 +2461,7 @@ namespace SilogisApi.Services
             var usuarioConfig = (_configuracion["Plataforma:UsuarioPropietario"] ?? "propietario").Trim().ToLowerInvariant();
             var claveConfig = _configuracion["Plataforma:ClavePropietario"] ?? "propietario123";
             var nombreConfig = _configuracion["Plataforma:NombrePropietario"] ?? "Propietario de la Plataforma";
-            var correoConfig = NormalizarCorreo(_configuracion["Plataforma:CorreoPropietario"]);
+            var correoConfig = NormalizarCorreo(_configuracion["Plataforma:CorreoPropietario"]) ?? "propietario@coliseo.local";
 
             var existente = await _contexto.PropietariosPlataforma
                 .FirstOrDefaultAsync(p => p.NombreUsuario.ToLower() == usuarioConfig);
@@ -2759,16 +2830,16 @@ namespace SilogisApi.Services
 
         private static RespuestaLoginDto ConstruirRespuestaLogin(
             UsuarioSistema usuario,
-            EmpresaColiseo empresa,
+            EmpresaColiseo? empresa,
             string token)
         {
             return new RespuestaLoginDto
             {
                 Token = token,
                 Id = usuario.Id,
-                EmpresaId = empresa.Id,
-                NombreEmpresa = empresa.NombreComercial,
-                CodigoColiseo = empresa.CodigoAcceso,
+                EmpresaId = empresa?.Id ?? usuario.EmpresaId,
+                NombreEmpresa = empresa?.NombreComercial ?? "Sin coliseo asignado",
+                CodigoColiseo = empresa?.CodigoAcceso ?? string.Empty,
                 NombreUsuario = usuario.NombreUsuario,
                 NombreCompleto = usuario.NombreCompleto,
                 CorreoElectronico = usuario.CorreoElectronico,
@@ -2776,6 +2847,136 @@ namespace SilogisApi.Services
                 ProveedorAutenticacion = usuario.ProveedorAutenticacion,
                 Rol = usuario.Rol
             };
+        }
+
+        public async Task<object?> ObtenerEstadoUsuarioComunAsync(int usuarioId)
+        {
+            var usuario = await _contexto.UsuariosSistema
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(u => u.Id == usuarioId);
+
+            if (usuario is null)
+            {
+                return null;
+            }
+
+            var contactoSoporte = await ObtenerContactoSoporteAsync();
+
+            return new
+            {
+                usuario.Id,
+                usuario.NombreUsuario,
+                usuario.NombreCompleto,
+                usuario.CorreoElectronico,
+                usuario.DocumentoIdentidad,
+                usuario.Telefono,
+                Rol = usuario.Rol.ToString(),
+                RolEtiqueta = JerarquiaRoles.ObtenerEtiquetaRol(usuario.Rol),
+                EsUsuarioComun = usuario.Rol == RolUsuario.UsuarioComun,
+                usuario.QuiereSerDuenio,
+                usuario.NotaSolicitudDuenio,
+                usuario.FechaSolicitudDuenioUtc,
+                usuario.NombreComercialSolicitudDuenio,
+                usuario.CiudadSolicitudDuenio,
+                usuario.RucSolicitudDuenio,
+                usuario.TelefonoEmpresaSolicitudDuenio,
+                usuario.MotivoRechazoSolicitudDuenio,
+                WhatsappSoporte = contactoSoporte.TelefonoWhatsapp,
+                CorreoSoporte = contactoSoporte.CorreoSoporte
+            };
+        }
+
+        public async Task<object?> ActualizarSolicitudDuenioAsync(
+            int usuarioId,
+            PeticionActualizarSolicitudDuenioDto peticion)
+        {
+            var usuario = await _contexto.UsuariosSistema
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(u => u.Id == usuarioId);
+
+            if (usuario is null)
+            {
+                return null;
+            }
+
+            if (usuario.Rol != RolUsuario.UsuarioComun)
+            {
+                throw new InvalidOperationException("Tu cuenta ya cuenta con un rol asignado dentro de un coliseo.");
+            }
+
+            var documento = peticion.DocumentoIdentidad.Trim();
+            if (!RegexDniPeruano.IsMatch(documento))
+            {
+                throw new InvalidOperationException("El DNI debe tener exactamente 8 dígitos.");
+            }
+
+            var telefono = peticion.Telefono.Trim();
+            if (!RegexCelularPeruano.IsMatch(telefono))
+            {
+                throw new InvalidOperationException("El celular debe tener 9 dígitos e iniciar con 9.");
+            }
+
+            var nombreComercial = peticion.NombreComercial.Trim();
+            if (nombreComercial.Length < 3 || nombreComercial.Length > 150)
+            {
+                throw new InvalidOperationException("El nombre del coliseo debe tener entre 3 y 150 caracteres.");
+            }
+
+            var ciudad = string.IsNullOrWhiteSpace(peticion.Ciudad) ? "Lima" : peticion.Ciudad.Trim();
+            if (ciudad.Length > 80)
+            {
+                throw new InvalidOperationException("La ciudad no puede superar los 80 caracteres.");
+            }
+
+            var ruc = string.IsNullOrWhiteSpace(peticion.Ruc) ? null : peticion.Ruc.Trim();
+            if (ruc is not null && !RegexRucPeruano.IsMatch(ruc))
+            {
+                throw new InvalidOperationException("El RUC debe tener exactamente 11 dígitos.");
+            }
+
+            var telefonoEmpresa = string.IsNullOrWhiteSpace(peticion.TelefonoEmpresa)
+                ? null
+                : peticion.TelefonoEmpresa.Trim();
+            if (telefonoEmpresa is not null && !RegexCelularPeruano.IsMatch(telefonoEmpresa))
+            {
+                throw new InvalidOperationException("El celular de contacto debe tener 9 dígitos e iniciar con 9.");
+            }
+
+            var notaLimpia = string.IsNullOrWhiteSpace(peticion.NotaSolicitudDuenio)
+                ? null
+                : peticion.NotaSolicitudDuenio.Trim();
+
+            usuario.DocumentoIdentidad = documento;
+            usuario.Telefono = telefono;
+            usuario.QuiereSerDuenio = true;
+            usuario.NotaSolicitudDuenio = notaLimpia;
+            usuario.FechaSolicitudDuenioUtc = DateTimeOffset.UtcNow;
+            usuario.NombreComercialSolicitudDuenio = nombreComercial;
+            usuario.CiudadSolicitudDuenio = ciudad;
+            usuario.RucSolicitudDuenio = ruc;
+            usuario.TelefonoEmpresaSolicitudDuenio = telefonoEmpresa;
+            usuario.MotivoRechazoSolicitudDuenio = null;
+            await _contexto.SaveChangesAsync();
+
+            return await ObtenerEstadoUsuarioComunAsync(usuarioId);
+        }
+
+        private async Task<(string? TelefonoWhatsapp, string? CorreoSoporte)> ObtenerContactoSoporteAsync()
+        {
+            var configuracion = await _contexto.ConfiguracionesPlataforma
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == 1);
+
+            var telefonoWhatsapp = configuracion is null
+                ? _configuracion["Seguridad:WhatsappSoportePlataforma"]?.Trim()
+                : configuracion.TelefonoWhatsapp;
+
+            return (
+                string.IsNullOrWhiteSpace(telefonoWhatsapp) ? null : telefonoWhatsapp,
+                string.IsNullOrWhiteSpace(configuracion?.CorreoSoporte)
+                    ? null
+                    : configuracion.CorreoSoporte);
         }
 
         private static UsuarioDto MapearUsuarioDto(UsuarioSistema usuario)
@@ -2924,7 +3125,7 @@ namespace SilogisApi.Services
             throw new InvalidOperationException("No se pudo generar un código único para el coliseo. Intenta nuevamente.");
         }
 
-        private void PrecalentarCacheUsuarioSesion(UsuarioSistema usuario, EmpresaColiseo empresa)
+        private void PrecalentarCacheUsuarioSesion(UsuarioSistema usuario, EmpresaColiseo? empresa)
         {
             var claveCache = ObtenerClaveCacheUsuario(usuario.EmpresaId, usuario.Id, usuario.NombreUsuario, usuario.VersionSesion);
             var instantanea = new UsuarioSistema
@@ -2944,8 +3145,8 @@ namespace SilogisApi.Services
                 SuspendidoPorPlataforma = usuario.SuspendidoPorPlataforma,
                 VersionSesion = usuario.VersionSesion,
                 DispositivoSesionActivaId = usuario.DispositivoSesionActivaId,
-                NombreEmpresa = empresa.NombreComercial,
-                CodigoAccesoEmpresa = empresa.CodigoAcceso
+                NombreEmpresa = empresa?.NombreComercial ?? "Sin coliseo asignado",
+                CodigoAccesoEmpresa = empresa?.CodigoAcceso ?? string.Empty
             };
             _memoria.Set(claveCache, instantanea, TimeSpan.FromSeconds(60));
         }

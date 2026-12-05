@@ -39,7 +39,7 @@ namespace SilogisApi.Controllers
         public async Task<ActionResult<IEnumerable<GalloCombate>>> ObtenerTodos(
             [FromQuery] int? eventoId,
             [FromQuery] int? galponId,
-            [FromQuery] bool incluirFotos = true)
+            [FromQuery] bool respuestaLigera = false)
         {
             var usuario = await ValidarUsuarioAsync();
             if (usuario is null)
@@ -63,7 +63,7 @@ namespace SilogisApi.Controllers
             }
 
             List<GalloCombate> gallos;
-            if (!incluirFotos)
+            if (respuestaLigera)
             {
                 gallos = await consulta
                     .Select(g => new GalloCombate
@@ -92,7 +92,6 @@ namespace SilogisApi.Controllers
                             Telefono = puedeVerPii ? g.Galpon.Telefono : null,
                             Ciudad = g.Galpon.Ciudad,
                             Pais = g.Galpon.Pais,
-                            FotoUrl = null,
                             Suspendida = g.Galpon.Suspendida,
                             MotivoSuspension = g.Galpon.MotivoSuspension,
                             FechaSuspension = g.Galpon.FechaSuspension,
@@ -406,6 +405,16 @@ namespace SilogisApi.Controllers
 
                 var cantidadActualGalpon = await _context.GallosCombate
                     .CountAsync(g => g.EventoId == peticion.EventoId && g.GalponId == galpon.Id);
+
+                var cantidadPagadaGalpon = await _context.PagosInscripcion
+                    .Where(p => p.EventoId == peticion.EventoId && p.GalponId == galpon.Id)
+                    .SumAsync(p => (int?)p.CantidadGallos) ?? 0;
+
+                if (cantidadPagadaGalpon <= cantidadActualGalpon)
+                {
+                    await transaccion.RollbackAsync();
+                    return BadRequest("Debe pagar la tarifa de inscripción en Pagos antes de registrar este gallo.");
+                }
 
                 var documentoDuenio = galpon.DocumentoIdentidad?.Trim();
                 var cantidadActualPersona = !string.IsNullOrWhiteSpace(documentoDuenio)

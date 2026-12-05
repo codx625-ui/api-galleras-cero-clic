@@ -63,7 +63,6 @@ CREATE TABLE IF NOT EXISTS "Galpones" (
     "Telefono" VARCHAR(25) NULL,
     "Ciudad" VARCHAR(80) NOT NULL DEFAULT 'Lima',
     "Pais" VARCHAR(80) NOT NULL DEFAULT 'Perú',
-    "FotoUrl" TEXT NULL,
     "Suspendida" BOOLEAN NOT NULL DEFAULT FALSE,
     "MotivoSuspension" VARCHAR(300) NULL,
     "FechaSuspension" TIMESTAMPTZ NULL,

@@ -43,6 +43,48 @@ namespace SilogisApi.Controllers
             return Ok(resumen);
         }
 
+        [HttpGet("contacto-soporte")]
+        public async Task<ActionResult<ConfiguracionContactoPlataformaDto>> ObtenerContactoSoporte()
+        {
+            if (ObtenerPropietarioAutenticado() is null)
+            {
+                return Forbid();
+            }
+
+            var contacto = await _plataformaServicio.ObtenerContactoSoporteAsync();
+            return Ok(contacto);
+        }
+
+        [HttpPut("contacto-soporte")]
+        public async Task<ActionResult<ConfiguracionContactoPlataformaDto>> ActualizarContactoSoporte(
+            [FromBody] PeticionActualizarContactoPlataformaDto peticion)
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+            {
+                return Forbid();
+            }
+
+            if (!ModelState.IsValid)
+            {
+                return BadRequest(ModelState);
+            }
+
+            try
+            {
+                var contacto = await _plataformaServicio.ActualizarContactoSoporteAsync(
+                    propietario.Id,
+                    propietario.NombreUsuario,
+                    propietario.NombreCompleto,
+                    peticion);
+                return Ok(contacto);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { mensaje = ex.Message });
+            }
+        }
+
         [HttpGet("duenios")]
         public async Task<ActionResult<ListadoDueniosPlataformaDto>> ObtenerDuenios(
             [FromQuery] string? busqueda = null,
@@ -388,6 +430,89 @@ namespace SilogisApi.Controllers
             }
 
             return null;
+        }
+
+        // ── Usuarios Comunes ─────────────────────────────────────────────────────
+
+        /// <summary>
+        /// Lista los usuarios comunes registrados (sin coliseo), con filtros opcionales.
+        /// Solo accesible para el Propietario de la plataforma.
+        /// </summary>
+        [HttpGet("usuarios-comunes")]
+        public async Task<ActionResult<ListadoUsuariosComunesDto>> ObtenerUsuariosComunes(
+            [FromQuery] string? busqueda = null,
+            [FromQuery] string? estado = null,
+            [FromQuery] int pagina = 1,
+            [FromQuery] int tamanoPagina = 20)
+        {
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+                return Forbid();
+
+            var resultado = await _plataformaServicio.ObtenerUsuariosComunesPaginadosAsync(busqueda, estado, pagina, tamanoPagina);
+            return Ok(resultado);
+        }
+
+        /// <summary>
+        /// Convierte un usuario común en Dueño creando su empresa/coliseo.
+        /// Solo accesible para el Propietario de la plataforma.
+        /// </summary>
+        [HttpPost("usuarios-comunes/{id:int}/asignar-duenio")]
+        public async Task<ActionResult<DuenioResumenPlataformaDto>> AsignarDuenio(
+            int id,
+            [FromBody] PeticionAsignarDuenioPlataformaDto peticion)
+        {
+            if (!ModelState.IsValid)
+                return BadRequest(ModelState);
+
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+                return Forbid();
+
+            try
+            {
+                var resultado = await _plataformaServicio.AsignarDuenioDesdeUsuarioComunAsync(
+                    propietario.Id,
+                    propietario.NombreUsuario,
+                    propietario.NombreCompleto,
+                    id,
+                    peticion);
+
+                return Ok(resultado);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { mensaje = ex.Message });
+            }
+        }
+
+        [HttpPost("usuarios-comunes/{id:int}/rechazar-solicitud")]
+        public async Task<IActionResult> RechazarSolicitudDuenio(
+            int id,
+            [FromBody] PeticionRechazarSolicitudDuenioDto peticion)
+        {
+            if (!ModelState.IsValid)
+                return BadRequest(ModelState);
+
+            var propietario = ObtenerPropietarioAutenticado();
+            if (propietario is null)
+                return Forbid();
+
+            try
+            {
+                await _plataformaServicio.RechazarSolicitudDuenioAsync(
+                    propietario.Id,
+                    propietario.NombreUsuario,
+                    propietario.NombreCompleto,
+                    id,
+                    peticion);
+
+                return Ok(new { mensaje = "La solicitud fue rechazada y el usuario podrá volver a enviarla." });
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { mensaje = ex.Message });
+            }
         }
     }
 }

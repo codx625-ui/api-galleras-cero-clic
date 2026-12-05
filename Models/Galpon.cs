@@ -33,8 +33,6 @@ namespace SilogisApi.Models
         [StringLength(80)]
         public string Pais { get; set; } = "Perú";
 
-        public string? FotoUrl { get; set; } // Foto rostro estilo MMA en formato base64 o ruta
-
         public bool Suspendida { get; set; } = false;
 
         [StringLength(300)]

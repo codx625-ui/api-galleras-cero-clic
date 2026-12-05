@@ -45,8 +45,7 @@ namespace SilogisApi.Controllers
         public async Task<ActionResult<IEnumerable<PeleaCombate>>> ObtenerTodas(
             [FromQuery] int? eventoId,
             [FromQuery] TipoPelea? tipoPelea,
-            [FromQuery] bool incluirFotos = true,
-            [FromQuery] bool fotosComoUrl = false)
+            [FromQuery] bool respuestaLigera = false)
         {
             var usuario = ObtenerUsuarioAutenticado();
             if (usuario is null)
@@ -71,7 +70,7 @@ namespace SilogisApi.Controllers
             }
 
             List<PeleaCombate> peleas;
-            if (!incluirFotos)
+            if (respuestaLigera)
             {
                 peleas = await consulta
                     .OrderBy(p => p.NumeroPelea)
@@ -125,7 +124,6 @@ namespace SilogisApi.Controllers
                                 Telefono = puedeVerPii ? p.GalloRojo.Galpon.Telefono : null,
                                 Ciudad = p.GalloRojo.Galpon.Ciudad,
                                 Pais = p.GalloRojo.Galpon.Pais,
-                                FotoUrl = null,
                                 FechaRegistro = p.GalloRojo.Galpon.FechaRegistro
                             }
                         },
@@ -152,7 +150,6 @@ namespace SilogisApi.Controllers
                                 Telefono = puedeVerPii ? p.GalloAzul.Galpon.Telefono : null,
                                 Ciudad = p.GalloAzul.Galpon.Ciudad,
                                 Pais = p.GalloAzul.Galpon.Pais,
-                                FotoUrl = null,
                                 FechaRegistro = p.GalloAzul.Galpon.FechaRegistro
                             }
                         }
@@ -167,14 +164,6 @@ namespace SilogisApi.Controllers
                     .Include(p => p.GalloAzul)!.ThenInclude(g => g!.Galpon)
                     .OrderBy(p => p.NumeroPelea)
                     .ToListAsync();
-
-                if (fotosComoUrl)
-                {
-                    foreach (var pelea in peleas)
-                    {
-                        AplicarFotosUrlLigera(pelea);
-                    }
-                }
 
                 foreach (var pelea in peleas)
                 {
@@ -201,7 +190,7 @@ namespace SilogisApi.Controllers
             RolUsuario.MesaInscripcionBalanza,
             RolUsuario.OperadorApuestas)]
         [HttpGet("{id:int}")]
-        public async Task<ActionResult<PeleaCombate>> ObtenerPorId(int id, [FromQuery] bool fotosComoUrl = false)
+        public async Task<ActionResult<PeleaCombate>> ObtenerPorId(int id)
         {
             var usuario = ObtenerUsuarioAutenticado();
             if (usuario is null)
@@ -213,11 +202,6 @@ namespace SilogisApi.Controllers
             if (pelea is null)
             {
                 return NotFound("Pelea no encontrada.");
-            }
-
-            if (fotosComoUrl)
-            {
-                AplicarFotosUrlLigera(pelea);
             }
 
             pelea.DuracionSegundos = ReglasRuedo.ObtenerDuracionActual(
@@ -1260,22 +1244,6 @@ namespace SilogisApi.Controllers
                         PagosBloqueados = false
                     };
                 }
-            }
-        }
-
-        private static void AplicarFotosUrlLigera(PeleaCombate pelea)
-        {
-            if (pelea.GalloRojo?.Galpon is not null)
-            {
-                pelea.GalloRojo.Galpon.FotoUrl = UtilidadesFotos.ResolverUrlFotoLigera(
-                    pelea.GalloRojo.Galpon.Id,
-                    pelea.GalloRojo.Galpon.FotoUrl);
-            }
-            if (pelea.GalloAzul?.Galpon is not null)
-            {
-                pelea.GalloAzul.Galpon.FotoUrl = UtilidadesFotos.ResolverUrlFotoLigera(
-                    pelea.GalloAzul.Galpon.Id,
-                    pelea.GalloAzul.Galpon.FotoUrl);
             }
         }
 

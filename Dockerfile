@@ -12,8 +12,11 @@ RUN dotnet publish apigallera.csproj -c Release -o /app/publicacion --no-restore
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS ejecucion
 WORKDIR /app
 
+# Escucha HTTP solo en la red privada interna del contenedor; en producción debe ir detrás del proxy TLS (Caddy) o con certificado Kestrel.
 ENV ASPNETCORE_URLS=http://+:5269
 ENV ASPNETCORE_ENVIRONMENT=Production
+ENV Seguridad__ForzarHttps=true
+ENV Seguridad__ExigirHttpsEnProduccion=true
 ENV TZ=America/Lima
 
 RUN mkdir -p /var/lib/apigallera/claves-proteccion && chown -R app:app /var/lib/apigallera

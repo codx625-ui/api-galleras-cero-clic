@@ -10,6 +10,7 @@ namespace SilogisApi.Models
         public int TotalPersonasRegistradas { get; set; }
         public int TotalTitularesRegistrados { get; set; }
         public int TotalPersonalOperativo { get; set; }
+        public int TotalUsuariosComunes { get; set; }
         public int TotalPersonasActivas { get; set; }
         public int TotalSuspendidasPorPlataforma { get; set; }
         public int TotalInactivas { get; set; }
@@ -18,7 +19,8 @@ namespace SilogisApi.Models
         public int TotalInvitacionesPendientes { get; set; }
         public int TotalActivasUltimas24Horas { get; set; }
         public int TotalNuevasUltimos30Dias { get; set; }
-        public string WhatsappSoporte { get; set; } = "+51 999 000 000";
+        public string? WhatsappSoporte { get; set; }
+        public string? CorreoSoporte { get; set; }
         public DateTimeOffset FechaConsulta { get; set; } = DateTimeOffset.UtcNow;
     }
 
@@ -37,6 +39,7 @@ namespace SilogisApi.Models
         public string? CorreoElectronico { get; set; }
         public string? Telefono { get; set; }
         public string NombreColiseo { get; set; } = string.Empty;
+        public string CodigoAccesoEmpresa { get; set; } = string.Empty;
         public string Ciudad { get; set; } = "Lima";
         public int CantidadPersonasEmpresa { get; set; }
         public int CantidadOperadoresEmpresa { get; set; }
@@ -53,7 +56,8 @@ namespace SilogisApi.Models
         public int TotalDuenios { get; set; }
         public int TotalPersonasEnEmpresas { get; set; }
         public int TotalDueniosSuspendidos { get; set; }
-        public string WhatsappSoporte { get; set; } = "+51 999 000 000";
+        public string? WhatsappSoporte { get; set; }
+        public string? CorreoSoporte { get; set; }
         public List<DuenioResumenPlataformaDto> Duenios { get; set; } = new();
     }
 
@@ -168,5 +172,90 @@ namespace SilogisApi.Models
         public int TotalRegistros { get; set; }
         public int TotalPaginas { get; set; }
         public List<BitacoraPlataformaDto> Registros { get; set; } = new();
+    }
+
+    /// <summary>
+    /// Resumen de un usuario registrado sin coliseo asignado (UsuarioComun).
+    /// </summary>
+    public class UsuarioComunResumenDto
+    {
+        public int Id { get; set; }
+        public string NombreUsuario { get; set; } = string.Empty;
+        public string NombreCompleto { get; set; } = string.Empty;
+        public string? CorreoElectronico { get; set; }
+        public string? Telefono { get; set; }
+        public string? FotoPerfilUrl { get; set; }
+        public string ProveedorAutenticacion { get; set; } = "Clerk";
+        public bool QuiereSerDuenio { get; set; }
+        public string? NotaSolicitudDuenio { get; set; }
+        public DateTimeOffset? FechaSolicitudDuenioUtc { get; set; }
+        public string? NombreComercialSolicitudDuenio { get; set; }
+        public string? CiudadSolicitudDuenio { get; set; }
+        public string? RucSolicitudDuenio { get; set; }
+        public string? TelefonoEmpresaSolicitudDuenio { get; set; }
+        public string? MotivoRechazoSolicitudDuenio { get; set; }
+        public string? DocumentoIdentidad { get; set; }
+        public bool Activo { get; set; }
+        public bool SuspendidoPorPlataforma { get; set; }
+        public DateTimeOffset FechaRegistro { get; set; }
+        public DateTimeOffset? UltimoAcceso { get; set; }
+    }
+
+    /// <summary>
+    /// Lista paginada de usuarios comunes con totales para el panel del propietario.
+    /// </summary>
+    public class ListadoUsuariosComunesDto
+    {
+        public int TotalUsuariosComunes { get; set; }
+        public int TotalSolicitantes { get; set; }
+        public int Pagina { get; set; }
+        public int TamanoPagina { get; set; }
+        public int TotalPaginas { get; set; }
+        public string? WhatsappSoporte { get; set; }
+        public string? CorreoSoporte { get; set; }
+        public List<UsuarioComunResumenDto> Usuarios { get; set; } = new();
+    }
+
+    public class ConfiguracionContactoPlataformaDto
+    {
+        public string? TelefonoWhatsapp { get; set; }
+        public string? CorreoSoporte { get; set; }
+        public DateTimeOffset? ActualizadoUtc { get; set; }
+    }
+
+    public class PeticionActualizarContactoPlataformaDto
+    {
+        [StringLength(25)]
+        public string? TelefonoWhatsapp { get; set; }
+
+        [EmailAddress]
+        [StringLength(254)]
+        public string? CorreoSoporte { get; set; }
+    }
+
+    /// <summary>
+    /// Datos para convertir un UsuarioComun en Dueño de coliseo.
+    /// </summary>
+    public class PeticionAsignarDuenioPlataformaDto
+    {
+        [Required]
+        [StringLength(150, MinimumLength = 2)]
+        public string NombreComercial { get; set; } = string.Empty;
+
+        [StringLength(100)]
+        public string Ciudad { get; set; } = "Lima";
+
+        [StringLength(11)]
+        public string? Ruc { get; set; }
+
+        [StringLength(15)]
+        public string? TelefonoEmpresa { get; set; }
+    }
+
+    public class PeticionRechazarSolicitudDuenioDto
+    {
+        [Required]
+        [StringLength(300, MinimumLength = 5)]
+        public string Motivo { get; set; } = string.Empty;
     }
 }

@@ -4,6 +4,7 @@
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <RollForward>Major</RollForward>
   </PropertyGroup>
 
   <ItemGroup>
@@ -35,6 +36,13 @@
     <EmbeddedResource Include="Migraciones\20261125_AgregarSesionUnicaYAccesoRapidoDispositivo.sql" LogicalName="SilogisApi.Migraciones.AgregarSesionUnicaYAccesoRapidoDispositivo.sql" />
     <EmbeddedResource Include="Migraciones\20261126_AgregarPagosInscripcion.sql" LogicalName="SilogisApi.Migraciones.AgregarPagosInscripcion.sql" />
     <EmbeddedResource Include="Migraciones\20261127_EndurecerIntegridadYAuth.sql" LogicalName="SilogisApi.Migraciones.EndurecerIntegridadYAuth.sql" />
+    <EmbeddedResource Include="Migraciones\20261130_AgregarUsuarioComunYSolicitudDuenio.sql" LogicalName="SilogisApi.Migraciones.AgregarUsuarioComunYSolicitudDuenio.sql" />
+    <EmbeddedResource Include="Migraciones\AmpliarDatosSolicitudDuenio.sql" LogicalName="SilogisApi.Migraciones.AmpliarDatosSolicitudDuenio.sql" />
+    <EmbeddedResource Include="Migraciones\ConfigurarContactosSoportePlataforma.sql" LogicalName="SilogisApi.Migraciones.ConfigurarContactosSoportePlataforma.sql" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="pruebas/**/*.cs" />
   </ItemGroup>
 
 </Project>

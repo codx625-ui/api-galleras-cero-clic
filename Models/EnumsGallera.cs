@@ -57,7 +57,8 @@ namespace SilogisApi.Models
         SecretarioActa = 13,
         OperadorApuestas = 14,
         Duenio = 15,
-        PropietarioPlataforma = 16
+        PropietarioPlataforma = 16,
+        UsuarioComun = 17
     }
 
     /// <summary>
@@ -87,6 +88,7 @@ namespace SilogisApi.Models
             RolUsuario.MesaInscripcionBalanza => 5,
             RolUsuario.OperadorApuestas => 6,
             RolUsuario.Taquilla => 7,
+            RolUsuario.UsuarioComun => 90,
             _ => 99
         };
 
@@ -120,6 +122,7 @@ namespace SilogisApi.Models
             RolUsuario.OperadorApuestas => "Operador de Apuestas",
             RolUsuario.Taquilla => "Control de Taquilla y Entradas",
             RolUsuario.SecretarioActa => "Secretario de Acta",
+            RolUsuario.UsuarioComun => "Usuario común",
             _ => rol.ToString()
         };
     }
